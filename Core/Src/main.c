@@ -50,6 +50,7 @@
 #include "heartbeat.h"
 #include "PTTCalc.h"
 #include "BPEstimation.h"
+#include "SignalQuality.h"
 
 
 
@@ -376,6 +377,13 @@ volatile float finger_bpm = 0.0f;
 volatile float wrist_bpm = 0.0f;
 volatile uint8_t heartbeat_test_done = 0;
 volatile uint8_t heartbeat_test_timeout = 0;
+/* Post-acquisition signal quality diagnostic results (debugger inspectable). */
+static SignalQualityResult finger_quality_result;
+static SignalQualityResult wrist_quality_result;
+volatile SignalQualityStatus finger_quality_status = SIGNAL_QUALITY_INVALID_INPUT;
+volatile SignalQualityStatus wrist_quality_status = SIGNAL_QUALITY_INVALID_INPUT;
+volatile uint8_t signal_quality_test_done = 0;
+volatile uint8_t signal_quality_both_good = 0;
 /* Values available in debugger after the one-shot run. */
 volatile double bp_average_ptt_ms = -1.0;
 volatile double bp_estimated_sbp_mmhg = 0.0;
@@ -478,6 +486,7 @@ HAL_StatusTypeDef MAX3010x_Shutdown(I2C_HandleTypeDef *hi2c);
 
 static float Heartbeat_ComputeBPM(const int *beats, int count);
 static void Heartbeat_RunTest(void);
+static void SignalQuality_RunTest(void);
 static void BP_RunEndToEndTest(void);
 /* USER CODE END PFP */
 
@@ -790,7 +799,12 @@ int main(void) {
     }
 
     Heartbeat_RunTest();
-    BP_RunEndToEndTest();
+    SignalQuality_RunTest();
+    if (signal_quality_both_good) {
+        BP_RunEndToEndTest();
+    } else {
+        printf("BP_TEST,skipped,signal_quality_failed\r\n");
+    }
     heartbeat_test_done = 1;
 
     /* Keep debugger attached so counts and beats are inspectable. */
@@ -2067,6 +2081,46 @@ static void Heartbeat_RunTest(void) {
 }
 
 
+
+/* Run only after acquisition is stopped and FindHeartbeats has completed.
+ * Quality status 0 means GOOD; other enum values identify rejection causes.
+ * No floating-point printf support required for SWV telemetry.
+ */
+static void SignalQuality_RunTest(void) {
+    finger_quality_result = CheckSignalQuality(
+        finger_ir_samples, (int)finger_ir_count, PPG_SAMPLE_RATE_HZ,
+        finger_beat_indices, finger_beat_count);
+    wrist_quality_result = CheckSignalQuality(
+        wrist_green_samples, (int)wrist_green_count, PPG_SAMPLE_RATE_HZ,
+        wrist_beat_indices, wrist_beat_count);
+
+    finger_quality_status = finger_quality_result.status;
+    wrist_quality_status = wrist_quality_result.status;
+    signal_quality_both_good =
+        (finger_quality_status == SIGNAL_QUALITY_GOOD &&
+         wrist_quality_status == SIGNAL_QUALITY_GOOD) ? 1U : 0U;
+
+    printf("SQ_TEST,signal,status,samples,beats,min,max,range,valid_intervals,invalid_intervals\r\n");
+    printf("SQ_TEST,finger_ir,%d,%u,%d,%lu,%lu,%lu,%d,%d\r\n",
+           (int)finger_quality_status, (unsigned)finger_ir_count,
+           finger_beat_count,
+           (unsigned long)(finger_quality_result.signal_min),
+           (unsigned long)(finger_quality_result.signal_max),
+           (unsigned long)(finger_quality_result.signal_range),
+           finger_quality_result.valid_intervals,
+           finger_quality_result.invalid_intervals);
+    printf("SQ_TEST,wrist_green,%d,%u,%d,%lu,%lu,%lu,%d,%d\r\n",
+           (int)wrist_quality_status, (unsigned)wrist_green_count,
+           wrist_beat_count,
+           (unsigned long)(wrist_quality_result.signal_min),
+           (unsigned long)(wrist_quality_result.signal_max),
+           (unsigned long)(wrist_quality_result.signal_range),
+           wrist_quality_result.valid_intervals,
+           wrist_quality_result.invalid_intervals);
+    printf("SQ_RESULT,both_good,%u\r\n",
+           (unsigned)signal_quality_both_good);
+    signal_quality_test_done = 1U;
+}
 
 /* End-to-end integration test, using already detected peaks. No floating
  * printf needed: display measurements in tenths as unsigned/signed integers.
