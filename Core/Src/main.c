@@ -51,6 +51,8 @@
 #include "PTTCalc.h"
 #include "BPEstimation.h"
 #include "SignalQuality.h"
+#include "ili9341.h"
+#include "ui.h"
 
 
 
@@ -240,6 +242,8 @@ I2C_HandleTypeDef hi2c2;
 
 
 SPI_HandleTypeDef hspi1;
+SPI_HandleTypeDef hspi2;
+DMA_HandleTypeDef hdma_spi2_tx;
 
 
 
@@ -405,6 +409,8 @@ static void MX_GPIO_Init(void);
 static void MX_I2C1_Init(void);
 
 static void MX_SPI1_Init(void);
+static void MX_SPI2_Init(void);
+static void MX_DMA_Init(void);
 
 static void MX_USB_PCD_Init(void);
 
@@ -585,6 +591,7 @@ int main(void) {
 	/* Initialize all configured peripherals */
 
 	MX_GPIO_Init();
+	MX_DMA_Init();
 
 	MX_I2C1_Init();
 
@@ -593,10 +600,15 @@ int main(void) {
 	MX_USB_PCD_Init();
 
 	MX_I2C2_Init();
+	MX_SPI2_Init();
 
 	/* USER CODE BEGIN 2 */
 
 
+
+	ILI9341_Unselect();
+	ILI9341_Init();
+	UI_Init();
 
 	/* REAL Communication with MAX30102 */
 
@@ -811,6 +823,15 @@ int main(void) {
         } else {
             printf("BP_TEST,skipped,signal_quality_failed\r\n");
         }
+        /* Display only after sensor acquisition and processing have finished. */
+        UI_SetHR(!heartbeat_test_timeout && finger_quality_status == SIGNAL_QUALITY_GOOD
+                 ? (int)(finger_bpm + 0.5f) : 0);
+        UI_SetPTT(bp_average_ptt_ms > 0.0 ? (int)(bp_average_ptt_ms + 0.5) : 0);
+        UI_SetBP(bp_result_valid ? (int)(bp_estimated_sbp_mmhg + 0.5) : 0,
+                 bp_result_valid ? (int)(bp_estimated_dbp_mmhg + 0.5) : 0);
+        UI_SetStatus(bp_result_valid ? "ESTIMATE" : heartbeat_test_timeout ? "TIMEOUT" :
+                     !signal_quality_both_good ? "POOR SIGNAL" :
+                     BP_CalibrationCount() < BP_CALIBRATION_BATCHES ? "CALIBRATING" : "NO ESTIMATE");
         heartbeat_test_done = 1;
         printf("BATCH,end,%lu,valid,%u\r\n", (unsigned long)measurement_cycle,
                (unsigned)bp_result_valid);
@@ -1239,6 +1260,54 @@ static void MX_USB_PCD_Init(void) {
 
  */
 
+static void MX_SPI2_Init(void)
+{
+
+  /* USER CODE BEGIN SPI2_Init 0 */
+
+  /* USER CODE END SPI2_Init 0 */
+
+  /* USER CODE BEGIN SPI2_Init 1 */
+
+  /* USER CODE END SPI2_Init 1 */
+  /* SPI2 parameter configuration*/
+  hspi2.Instance = SPI2;
+  hspi2.Init.Mode = SPI_MODE_MASTER;
+  hspi2.Init.Direction = SPI_DIRECTION_2LINES;
+  hspi2.Init.DataSize = SPI_DATASIZE_8BIT;
+  hspi2.Init.CLKPolarity = SPI_POLARITY_LOW;
+  hspi2.Init.CLKPhase = SPI_PHASE_1EDGE;
+  hspi2.Init.NSS = SPI_NSS_SOFT;
+  hspi2.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_8;
+  hspi2.Init.FirstBit = SPI_FIRSTBIT_MSB;
+  hspi2.Init.TIMode = SPI_TIMODE_DISABLE;
+  hspi2.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;
+  hspi2.Init.CRCPolynomial = 7;
+  hspi2.Init.CRCLength = SPI_CRC_LENGTH_DATASIZE;
+  hspi2.Init.NSSPMode = SPI_NSS_PULSE_DISABLE;
+  if (HAL_SPI_Init(&hspi2) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN SPI2_Init 2 */
+
+  /* USER CODE END SPI2_Init 2 */
+
+}
+
+static void MX_DMA_Init(void)
+{
+
+  /* DMA controller clock enable */
+  __HAL_RCC_DMA1_CLK_ENABLE();
+
+  /* DMA interrupt init */
+  /* DMA1_Channel5_IRQn interrupt configuration */
+  HAL_NVIC_SetPriority(DMA1_Channel5_IRQn, 0, 0);
+  HAL_NVIC_EnableIRQ(DMA1_Channel5_IRQn);
+
+}
+
 static void MX_GPIO_Init(void) {
 
 	GPIO_InitTypeDef GPIO_InitStruct = { 0 };
@@ -1262,6 +1331,7 @@ static void MX_GPIO_Init(void) {
 	__HAL_RCC_GPIOA_CLK_ENABLE();
 
 	__HAL_RCC_GPIOB_CLK_ENABLE();
+	__HAL_RCC_GPIOD_CLK_ENABLE();
 
 
 
@@ -1329,6 +1399,23 @@ static void MX_GPIO_Init(void) {
 
 	HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
+
+
+	HAL_GPIO_WritePin(GPIOD, LCD_CS_Pin|LCD_RST_Pin, GPIO_PIN_SET);
+	HAL_GPIO_WritePin(GPIOD, LCD_DC_Pin, GPIO_PIN_RESET);
+  /*Configure GPIO pins : LCD_CS_Pin LCD_DC_Pin */
+  GPIO_InitStruct.Pin = LCD_CS_Pin|LCD_DC_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
+  HAL_GPIO_Init(GPIOD, &GPIO_InitStruct);
+
+  /*Configure GPIO pin : LCD_RST_Pin */
+  GPIO_InitStruct.Pin = LCD_RST_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(LCD_RST_GPIO_Port, &GPIO_InitStruct);
 
 
 	/* EXTI interrupt init*/
