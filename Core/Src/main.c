@@ -38,9 +38,13 @@
 
 #include "main.h"
 
+
+
 /* Private includes ----------------------------------------------------------*/
 
 /* USER CODE BEGIN Includes */
+
+
 
 #include <stdio.h>
 #include "heartbeat.h"
@@ -48,11 +52,17 @@
 #include "BPEstimation.h"
 #include "SignalQuality.h"
 
+
+
 /* USER CODE END Includes */
+
+
 
 /* Private typedef -----------------------------------------------------------*/
 
 /* USER CODE BEGIN PTD */
+
+
 
 typedef enum {
 
@@ -70,6 +80,8 @@ typedef enum {
 
 } MAX30102_Status;
 
+
+
 typedef struct {
 
 	uint32_t timestamp_ir_ms;
@@ -84,15 +96,25 @@ typedef struct {
 
 } PPG_DataPoint;
 
+
+
 /* USER CODE END PTD */
+
+
 
 /* Private define ------------------------------------------------------------*/
 
 /* USER CODE BEGIN PD */
 
+
+
 /* BELOW: REGISTER MAP FOR MAX30102 */
 
+
+
 #define MAX30102_ADDR (0x57 << 1) // 7-bit I2C address, with required left shift
+
+
 
 /* Status */
 
@@ -103,6 +125,8 @@ typedef struct {
 #define MAX30102_REG_INT_ENABLE1 0x02
 
 #define MAX30102_REG_INT_ENABLE2 0x03
+
+
 
 /* FIFO */
 
@@ -116,6 +140,8 @@ typedef struct {
 
 #define MAX30102_REG_FIFO_CONFIG 0x08
 
+
+
 /* Configuration */
 
 #define MAX30102_REG_MODE_CONFIG 0x09
@@ -126,6 +152,8 @@ typedef struct {
 
 #define MAX30102_REG_LED2_PA 0x0D
 
+
+
 /* Identification */
 
 #define MAX30102_REG_REV_ID 0xFE
@@ -133,6 +161,8 @@ typedef struct {
 #define MAX30102_REG_PART_ID 0xFF
 
 #define MAX30102_EXPECTED_ID 0x15
+
+
 
 /* MAX30101 additional registers */
 
@@ -144,6 +174,8 @@ typedef struct {
 
 #define MAX30101_REG_MULTI_LED_CTRL2  0x12
 
+
+
 /* MAX30101 Green LED Sensor configuration */
 
 #define SENSOR2_GREEN_CURRENT    0x1F
@@ -152,9 +184,15 @@ typedef struct {
 
 #define SENSOR2_GREEN_THRESHOLD  0
 
+
+
 #define PPG_BUFFER_SIZE 100
 
+
+
 #define EVENT_THRESHOLD 0 // arbitrary
+
+
 
 // VARYING CURRENT FOR MAX30102 Sensors
 
@@ -163,6 +201,8 @@ typedef struct {
 #define SENSOR1_RED_CURRENT  0x1F
 
 #define SENSOR1_IR_CURRENT   0x1F
+
+
 
 /* Forced Counter Delay */
 
@@ -175,13 +215,21 @@ typedef struct {
 /* Debug-only matching window: wrist pulse is expected before finger pulse. */
 #define PEAK_MATCH_MAX_LAG_MS 300U
 
+
+
 /* USER CODE END PD */
+
+
 
 /* Private macro -------------------------------------------------------------*/
 
 /* USER CODE BEGIN PM */
 
+
+
 /* USER CODE END PM */
+
+
 
 /* Private variables ---------------------------------------------------------*/
 
@@ -189,11 +237,19 @@ I2C_HandleTypeDef hi2c1;
 
 I2C_HandleTypeDef hi2c2;
 
+
+
 SPI_HandleTypeDef hspi1;
+
+
 
 PCD_HandleTypeDef hpcd_USB_FS;
 
+
+
 /* USER CODE BEGIN PV */
+
+
 
 /* Global Sample Variables for Debug View */
 
@@ -202,6 +258,8 @@ uint32_t ppg_red1 = 0;
 uint32_t ppg_ir1 = 0;
 
 uint32_t ppg_green2 = 0;
+
+
 
 /* Error Case Store */
 
@@ -217,11 +275,15 @@ volatile uint32_t i2c_error_count2 = 0;
 
 volatile uint32_t i2c_last_error2 = 0;
 
+
+
 /* Debug Variable for MAX30102 Connection */
 
 HAL_StatusTypeDef max30102_status1;
 
 HAL_StatusTypeDef max30102_status2;
+
+
 
 /* Total samples collected from both sensors */
 
@@ -229,15 +291,21 @@ uint32_t ppg_sample_count = 0;
 
 uint32_t ppg_last_sample_time = 0;
 
+
+
 uint32_t ppg_fifo_error_count1 = 0;
 
 uint32_t ppg_fifo_error_count2 = 0;
+
+
 
 /* Storing PPG data */
 
 PPG_DataPoint ppg_buffer[PPG_BUFFER_SIZE];
 
 uint16_t ppg_write_index = 0;
+
+
 
 /* Event Flag */
 
@@ -249,9 +317,13 @@ volatile uint32_t interrupt_count1 = 0;
 
 volatile uint32_t interrupt_count2 = 0;
 
+
+
 uint8_t pulse1_present = 0;
 
 uint8_t pulse2_present = 0;
+
+
 
 /* Forced Delay */
 
@@ -259,7 +331,11 @@ uint8_t sensor1_warmup_count = 0;
 
 uint8_t sensor2_warmup_count = 0;
 
+
+
 uint32_t acquisition_start_ms = 0;
+
+
 
 /* Indicates each sensor has a new accepted sample */
 
@@ -267,17 +343,23 @@ uint8_t sensor1_new_sample = 0;
 
 uint8_t sensor2_new_sample = 0;
 
+
+
 /* Individual timestamps for latest accepted samples */
 
 uint32_t ppg_ir_timestamp_ms = 0;
 
 uint32_t ppg_green_timestamp_ms = 0;
 
+
+
 /* Count accepted samples overwritten before CSV pairing */
 
 uint32_t ir_overwrite_count = 0;
 
 uint32_t green_overwrite_count = 0;
+
+
 
 /* Independent samples for heartbeat testing (no cross-sensor pairing). */
 static double finger_ir_samples[MAX_PPG_SAMPLES];
@@ -312,6 +394,8 @@ volatile int bp_ptt_pair_count = 0;
 
 /* USER CODE END PV */
 
+
+
 /* Private function prototypes -----------------------------------------------*/
 
 void SystemClock_Config(void);
@@ -326,7 +410,11 @@ static void MX_USB_PCD_Init(void);
 
 static void MX_I2C2_Init(void);
 
+
+
 /* USER CODE BEGIN PFP */
+
+
 
 HAL_StatusTypeDef MAX30102_WriteReg(I2C_HandleTypeDef *hi2c, uint8_t reg,
 
@@ -336,9 +424,13 @@ HAL_StatusTypeDef MAX30102_ReadReg(I2C_HandleTypeDef *hi2c, uint8_t reg,
 
 		uint8_t *value);
 
+
+
 HAL_StatusTypeDef MAX30102_Reset(I2C_HandleTypeDef *hi2c);
 
 HAL_StatusTypeDef MAX30102_Init(I2C_HandleTypeDef *hi2c);
+
+
 
 uint8_t MAX30102_SamplesAvailable(I2C_HandleTypeDef *hi2c);
 
@@ -346,13 +438,19 @@ HAL_StatusTypeDef MAX30102_ReadSample(I2C_HandleTypeDef *hi2c, uint32_t *red,
 
 		uint32_t *ir);
 
+
+
 void PPG_HandleSample(uint8_t sensor_number, uint32_t red, uint32_t ir,
 
 		uint32_t green);
 
+
+
 void PPG_StoreSample(uint32_t timestamp_ir_ms, uint32_t timestamp_gr_ms,
 
 		uint32_t red1, uint32_t ir1, uint32_t green2);
+
+
 
 /* Interrupt */
 
@@ -360,23 +458,33 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin); // Interrupt Callback
 
 void PPG_HandleInterrupt(I2C_HandleTypeDef *hi2c, uint8_t sensor_number);
 
+
+
 /* Varing Current */
 
 HAL_StatusTypeDef MAX30102_SetLEDCurrent(I2C_HandleTypeDef *hi2c,
 
 		uint8_t red_current, uint8_t ir_current);
 
+
+
 /* Initialization for MAX30101 */
 
 HAL_StatusTypeDef MAX30101_InitGreen(I2C_HandleTypeDef *hi2c);
+
+
 
 /* Read Green Light Sensor Data */
 
 HAL_StatusTypeDef MAX30101_ReadGreen(I2C_HandleTypeDef *hi2c, uint32_t *green);
 
+
+
 /* Stop/Shut-Down Fx */
 
 HAL_StatusTypeDef MAX3010x_Shutdown(I2C_HandleTypeDef *hi2c);
+
+
 
 static float Heartbeat_ComputeBPM(const int *beats, int count);
 static void Heartbeat_RunTest(void);
@@ -388,9 +496,13 @@ static void Measurement_Start(void);
 static void Measurement_Stop(void);
 /* USER CODE END PFP */
 
+
+
 /* Private user code ---------------------------------------------------------*/
 
 /* USER CODE BEGIN 0 */
+
+
 
 /*
 
@@ -412,7 +524,11 @@ int __io_putchar(int ch) {
 
 }
 
+
+
 /* USER CODE END 0 */
+
+
 
 /**
 
@@ -424,27 +540,47 @@ int __io_putchar(int ch) {
 
 int main(void) {
 
+
+
 	/* USER CODE BEGIN 1 */
+
+
 
 	/* USER CODE END 1 */
 
+
+
 	/* MCU Configuration--------------------------------------------------------*/
+
+
 
 	/* Reset of all peripherals, Initializes the Flash interface and the Systick. */
 
 	HAL_Init();
 
+
+
 	/* USER CODE BEGIN Init */
 
+
+
 	/* USER CODE END Init */
+
+
 
 	/* Configure the system clock */
 
 	SystemClock_Config();
 
+
+
 	/* USER CODE BEGIN SysInit */
 
+
+
 	/* USER CODE END SysInit */
+
+
 
 	/* Initialize all configured peripherals */
 
@@ -460,7 +596,11 @@ int main(void) {
 
 	/* USER CODE BEGIN 2 */
 
+
+
 	/* REAL Communication with MAX30102 */
+
+
 
 	// Register Checks
 
@@ -468,11 +608,17 @@ int main(void) {
 
 	uint8_t id2;
 
+
+
 	/* Sensor 1 */
+
+
 
 	max30102_status1 = HAL_I2C_IsDeviceReady(&hi2c1,
 
 	MAX30102_ADDR, 3, 100);
+
+
 
 	if (max30102_status1 != HAL_OK) {
 
@@ -482,6 +628,8 @@ int main(void) {
 
 	}
 
+
+
 	if (MAX30102_ReadReg(&hi2c1, MAX30102_REG_PART_ID, &id1) != HAL_OK) {
 
 		sensor_status1 = MAX30102_ERROR_I2C;
@@ -489,6 +637,8 @@ int main(void) {
 		Error_Handler();
 
 	}
+
+
 
 	if (id1 != MAX30102_EXPECTED_ID) {
 
@@ -498,6 +648,8 @@ int main(void) {
 
 	}
 
+
+
 	if (MAX30102_Init(&hi2c1) != HAL_OK) {
 
 		sensor_status1 = MAX30102_ERROR_CONFIG;
@@ -506,11 +658,17 @@ int main(void) {
 
 	}
 
+
+
 	/* Sensor 2 */
+
+
 
 	max30102_status2 = HAL_I2C_IsDeviceReady(&hi2c2,
 
 	MAX30102_ADDR, 3, 100);
+
+
 
 	if (max30102_status2 != HAL_OK) {
 
@@ -520,6 +678,8 @@ int main(void) {
 
 	}
 
+
+
 	if (MAX30102_ReadReg(&hi2c2, MAX30102_REG_PART_ID, &id2) != HAL_OK) {
 
 		sensor_status2 = MAX30102_ERROR_I2C;
@@ -527,6 +687,8 @@ int main(void) {
 		Error_Handler();
 
 	}
+
+
 
 	if (id2 != MAX30102_EXPECTED_ID) { // SAME ID FOR MAX30101, 0x15
 
@@ -536,6 +698,8 @@ int main(void) {
 
 	}
 
+
+
 	if (MAX30101_InitGreen(&hi2c2) != HAL_OK) {
 
 		sensor_status2 = MAX30102_ERROR_CONFIG;
@@ -544,27 +708,41 @@ int main(void) {
 
 	}
 
+
+
 	/* Clear any existing interrupt */
 
 	uint8_t dummy_status;
+
+
 
 	/* Clear Sensor 1 */
 
 	MAX30102_ReadReg(&hi2c1, MAX30102_REG_INT_STATUS1, &dummy_status);
 
+
+
 	MAX30102_ReadReg(&hi2c1, MAX30102_REG_INT_STATUS2, &dummy_status);
+
+
 
 	/* Clear Sensor 2 */
 
 	MAX30102_ReadReg(&hi2c2, MAX30102_REG_INT_STATUS1, &dummy_status);
 
+
+
 	MAX30102_ReadReg(&hi2c2, MAX30102_REG_INT_STATUS2, &dummy_status);
+
+
 
 	// Clear Interrupt Pins
 
 	__HAL_GPIO_EXTI_CLEAR_IT(DRDY_1_Pin);
 
 	__HAL_GPIO_EXTI_CLEAR_IT(DRDY_2_Pin);
+
+
 
 	/*
 
@@ -578,17 +756,25 @@ int main(void) {
 
 	 */
 
+
+
 	// Header Line for CSV
 
 	//printf("Timestamp_ms,Sensor,RED-1_PPG,IR-1_PPG,GREEN-2_PPG\r\n");
 
 	printf("HB_TEST,begin\r\n");
 
+
+
 	/* USER CODE END 2 */
+
+
 
 	/* Infinite loop */
 
 	/* USER CODE BEGIN WHILE */
+
+
 
     /* Start every batch from a stopped, empty sensor FIFO. */
     Measurement_Stop();
@@ -634,6 +820,7 @@ int main(void) {
     /* USER CODE END 3 */
 }
 
+
 /**
 
  * @brief System Clock Configuration
@@ -649,6 +836,8 @@ void SystemClock_Config(void) {
 	RCC_ClkInitTypeDef RCC_ClkInitStruct = { 0 };
 
 	RCC_PeriphCLKInitTypeDef PeriphClkInit = { 0 };
+
+
 
 	/** Initializes the RCC Oscillators according to the specified parameters
 
@@ -680,6 +869,8 @@ void SystemClock_Config(void) {
 
 	}
 
+
+
 	/** Initializes the CPU, AHB and APB buses clocks
 
 	 */
@@ -695,6 +886,8 @@ void SystemClock_Config(void) {
 	RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV2;
 
 	RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
+
+
 
 	if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_1) != HAL_OK) {
 
@@ -720,6 +913,8 @@ void SystemClock_Config(void) {
 
 }
 
+
+
 /**
 
  * @brief I2C1 Initialization Function
@@ -732,11 +927,19 @@ void SystemClock_Config(void) {
 
 static void MX_I2C1_Init(void) {
 
+
+
 	/* USER CODE BEGIN I2C1_Init 0 */
+
+
 
 	/* USER CODE END I2C1_Init 0 */
 
+
+
 	/* USER CODE BEGIN I2C1_Init 1 */
+
+
 
 	/* USER CODE END I2C1_Init 1 */
 
@@ -764,6 +967,8 @@ static void MX_I2C1_Init(void) {
 
 	}
 
+
+
 	/** Configure Analogue filter
 
 	 */
@@ -775,6 +980,8 @@ static void MX_I2C1_Init(void) {
 		Error_Handler();
 
 	}
+
+
 
 	/** Configure Digital filter
 
@@ -788,9 +995,15 @@ static void MX_I2C1_Init(void) {
 
 	/* USER CODE BEGIN I2C1_Init 2 */
 
+
+
 	/* USER CODE END I2C1_Init 2 */
 
+
+
 }
+
+
 
 /**
 
@@ -804,11 +1017,19 @@ static void MX_I2C1_Init(void) {
 
 static void MX_I2C2_Init(void) {
 
+
+
 	/* USER CODE BEGIN I2C2_Init 0 */
+
+
 
 	/* USER CODE END I2C2_Init 0 */
 
+
+
 	/* USER CODE BEGIN I2C2_Init 1 */
+
+
 
 	/* USER CODE END I2C2_Init 1 */
 
@@ -836,6 +1057,8 @@ static void MX_I2C2_Init(void) {
 
 	}
 
+
+
 	/** Configure Analogue filter
 
 	 */
@@ -847,6 +1070,8 @@ static void MX_I2C2_Init(void) {
 		Error_Handler();
 
 	}
+
+
 
 	/** Configure Digital filter
 
@@ -860,9 +1085,15 @@ static void MX_I2C2_Init(void) {
 
 	/* USER CODE BEGIN I2C2_Init 2 */
 
+
+
 	/* USER CODE END I2C2_Init 2 */
 
+
+
 }
+
+
 
 /**
 
@@ -876,11 +1107,19 @@ static void MX_I2C2_Init(void) {
 
 static void MX_SPI1_Init(void) {
 
+
+
 	/* USER CODE BEGIN SPI1_Init 0 */
+
+
 
 	/* USER CODE END SPI1_Init 0 */
 
+
+
 	/* USER CODE BEGIN SPI1_Init 1 */
+
+
 
 	/* USER CODE END SPI1_Init 1 */
 
@@ -922,9 +1161,15 @@ static void MX_SPI1_Init(void) {
 
 	/* USER CODE BEGIN SPI1_Init 2 */
 
+
+
 	/* USER CODE END SPI1_Init 2 */
 
+
+
 }
+
+
 
 /**
 
@@ -938,11 +1183,19 @@ static void MX_SPI1_Init(void) {
 
 static void MX_USB_PCD_Init(void) {
 
+
+
 	/* USER CODE BEGIN USB_Init 0 */
+
+
 
 	/* USER CODE END USB_Init 0 */
 
+
+
 	/* USER CODE BEGIN USB_Init 1 */
+
+
 
 	/* USER CODE END USB_Init 1 */
 
@@ -966,9 +1219,15 @@ static void MX_USB_PCD_Init(void) {
 
 	/* USER CODE BEGIN USB_Init 2 */
 
+
+
 	/* USER CODE END USB_Init 2 */
 
+
+
 }
+
+
 
 /**
 
@@ -986,7 +1245,11 @@ static void MX_GPIO_Init(void) {
 
 	/* USER CODE BEGIN MX_GPIO_Init_1 */
 
+
+
 	/* USER CODE END MX_GPIO_Init_1 */
+
+
 
 	/* GPIO Ports Clock Enable */
 
@@ -1000,6 +1263,8 @@ static void MX_GPIO_Init(void) {
 
 	__HAL_RCC_GPIOB_CLK_ENABLE();
 
+
+
 	/*Configure GPIO pin Output Level */
 
 	HAL_GPIO_WritePin(GPIOE,
@@ -1007,6 +1272,8 @@ static void MX_GPIO_Init(void) {
 			CS_I2C_SPI_Pin | LD4_Pin | LD3_Pin | LD5_Pin | LD7_Pin | LD9_Pin
 
 					| LD10_Pin | LD8_Pin | LD6_Pin, GPIO_PIN_RESET);
+
+
 
 	/*Configure GPIO pins : CS_I2C_SPI_Pin LD4_Pin LD3_Pin LD5_Pin
 
@@ -1026,6 +1293,8 @@ static void MX_GPIO_Init(void) {
 
 	HAL_GPIO_Init(GPIOE, &GPIO_InitStruct);
 
+
+
 	/*Configure GPIO pins : MEMS_INT3_Pin MEMS_INT4_Pin MEMS_INT1_Pin */
 
 	GPIO_InitStruct.Pin = MEMS_INT3_Pin | MEMS_INT4_Pin | MEMS_INT1_Pin;
@@ -1035,6 +1304,8 @@ static void MX_GPIO_Init(void) {
 	GPIO_InitStruct.Pull = GPIO_NOPULL;
 
 	HAL_GPIO_Init(GPIOE, &GPIO_InitStruct);
+
+
 
 	/*Configure GPIO pin : B1_Pin */
 
@@ -1046,6 +1317,8 @@ static void MX_GPIO_Init(void) {
 
 	HAL_GPIO_Init(B1_GPIO_Port, &GPIO_InitStruct);
 
+
+
 	/*Configure GPIO pins : DRDY_1_Pin DRDY_2_Pin */
 
 	GPIO_InitStruct.Pin = DRDY_1_Pin | DRDY_2_Pin;
@@ -1056,23 +1329,35 @@ static void MX_GPIO_Init(void) {
 
 	HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
+
+
 	/* EXTI interrupt init*/
 
 	HAL_NVIC_SetPriority(EXTI1_IRQn, 0, 0);
 
 	HAL_NVIC_EnableIRQ(EXTI1_IRQn);
 
+
+
 	HAL_NVIC_SetPriority(EXTI2_TSC_IRQn, 0, 0);
 
 	HAL_NVIC_EnableIRQ(EXTI2_TSC_IRQn);
 
+
+
 	/* USER CODE BEGIN MX_GPIO_Init_2 */
+
+
 
 	/* USER CODE END MX_GPIO_Init_2 */
 
 }
 
+
+
 /* USER CODE BEGIN 4 */
+
+
 
 ////
 
@@ -1096,6 +1381,8 @@ HAL_StatusTypeDef MAX30102_WriteReg(I2C_HandleTypeDef *hi2c, uint8_t reg,
 
 }
 
+
+
 HAL_StatusTypeDef MAX30102_ReadReg(I2C_HandleTypeDef *hi2c, uint8_t reg,
 
 		uint8_t *value) {
@@ -1108,6 +1395,8 @@ HAL_StatusTypeDef MAX30102_ReadReg(I2C_HandleTypeDef *hi2c, uint8_t reg,
 
 }
 
+
+
 /* Reset Function */
 
 HAL_StatusTypeDef MAX30102_Reset(I2C_HandleTypeDef *hi2c) {
@@ -1118,33 +1407,51 @@ HAL_StatusTypeDef MAX30102_Reset(I2C_HandleTypeDef *hi2c) {
 
 	uint32_t timeout;
 
+
+
 	/* Reset Bit */
 
 	status = MAX30102_WriteReg(hi2c, MAX30102_REG_MODE_CONFIG, 0x40);
+
+
 
 	if (status != HAL_OK)
 
 		return status;
 
+
+
 	timeout = HAL_GetTick();
+
+
 
 	do {
 
 		status = MAX30102_ReadReg(hi2c, MAX30102_REG_MODE_CONFIG, &mode);
 
+
+
 		if (status != HAL_OK)
 
 			return status;
+
+
 
 		if ((mode & 0x40) == 0)
 
 			return HAL_OK;
 
+
+
 	} while ((HAL_GetTick() - timeout) < 100);
+
+
 
 	return HAL_TIMEOUT;
 
 }
+
+
 
 /* MAX30102 Initialization */
 
@@ -1152,53 +1459,75 @@ HAL_StatusTypeDef MAX30102_Init(I2C_HandleTypeDef *hi2c) {
 
 	HAL_StatusTypeDef status;
 
+
+
 	status = MAX30102_Reset(hi2c);
+
+
 
 	if (status != HAL_OK) {
 
 		return status;
 
 	}
+
+
 
 	/* Clear FIFO write pointer */
 
 	status = MAX30102_WriteReg(hi2c, MAX30102_REG_FIFO_WR_PTR, 0x00);
 
+
+
 	if (status != HAL_OK) {
 
 		return status;
 
 	}
+
+
 
 	/* Clear FIFO overflow counter */
 
 	status = MAX30102_WriteReg(hi2c, MAX30102_REG_OVF_COUNTER, 0x00);
 
+
+
 	if (status != HAL_OK) {
 
 		return status;
 
 	}
+
+
 
 	/* Clear FIFO read pointer */
 
 	status = MAX30102_WriteReg(hi2c, MAX30102_REG_FIFO_RD_PTR, 0x00);
 
+
+
 	if (status != HAL_OK) {
 
 		return status;
 
 	}
+
+
 
 	/* Configure FIFO */
 
 	status = MAX30102_WriteReg(hi2c, MAX30102_REG_FIFO_CONFIG, 0x10);
 
+
+
 	if (status != HAL_OK) {
 
 		return status;
 
 	}
+
+
 
 	/* Sp02 Configuration
 
@@ -1212,55 +1541,81 @@ HAL_StatusTypeDef MAX30102_Init(I2C_HandleTypeDef *hi2c) {
 
 	status = MAX30102_WriteReg(hi2c, MAX30102_REG_SPO2_CONFIG, 0x27);
 
+
+
 	if (status != HAL_OK) {
 
 		return status;
 
 	}
+
+
 
 	/* Set Red LED current */
 
 	status = MAX30102_WriteReg(hi2c, MAX30102_REG_LED1_PA, SENSOR1_RED_CURRENT);
 
+
+
 	if (status != HAL_OK) {
 
 		return status;
 
 	}
+
+
 
 	/* Set IR LED current */
 
 	status = MAX30102_WriteReg(hi2c, MAX30102_REG_LED2_PA, SENSOR1_IR_CURRENT);
 
+
+
 	if (status != HAL_OK) {
 
 		return status;
 
 	}
+
+
 
 	/* Enable PPG Ready interrupt */
 
 	status = MAX30102_WriteReg(hi2c, MAX30102_REG_INT_ENABLE1, 0x40);
 
+
+
 	if (status != HAL_OK) {
 
 		return status;
 
 	}
 
+
+
 	/* Start SpO2 mode: Red + IR */
 
 	status = MAX30102_WriteReg(hi2c, MAX30102_REG_MODE_CONFIG, 0x03);
 
+
+
 	return status;
+
+
 
 }
 
+
+
 /* MAX30101 (GREEN) Initialization */
+
+
 
 HAL_StatusTypeDef MAX30101_InitGreen(I2C_HandleTypeDef *hi2c) {
 
 	HAL_StatusTypeDef status;
+
+
 
 	/* Reset Sensor 2 */
 
@@ -1269,6 +1624,8 @@ HAL_StatusTypeDef MAX30101_InitGreen(I2C_HandleTypeDef *hi2c) {
 	if (status != HAL_OK)
 
 		return status;
+
+
 
 	/* Configure FIFO */
 
@@ -1280,6 +1637,8 @@ HAL_StatusTypeDef MAX30101_InitGreen(I2C_HandleTypeDef *hi2c) {
 
 		return status;
 
+
+
 	/* 100 SPS, 18-bit ADC, 411 us pulse width */
 
 	status = MAX30102_WriteReg(hi2c,
@@ -1289,6 +1648,8 @@ HAL_StatusTypeDef MAX30101_InitGreen(I2C_HandleTypeDef *hi2c) {
 	if (status != HAL_OK)
 
 		return status;
+
+
 
 	/* Disable Red LED current */
 
@@ -1300,6 +1661,8 @@ HAL_StatusTypeDef MAX30101_InitGreen(I2C_HandleTypeDef *hi2c) {
 
 		return status;
 
+
+
 	/* Disable IR LED current */
 
 	status = MAX30102_WriteReg(hi2c,
@@ -1309,6 +1672,8 @@ HAL_StatusTypeDef MAX30101_InitGreen(I2C_HandleTypeDef *hi2c) {
 	if (status != HAL_OK)
 
 		return status;
+
+
 
 	/* Configure both Green LED current drivers */
 
@@ -1320,6 +1685,8 @@ HAL_StatusTypeDef MAX30101_InitGreen(I2C_HandleTypeDef *hi2c) {
 
 		return status;
 
+
+
 	status = MAX30102_WriteReg(hi2c,
 
 	MAX30101_REG_LED4_PA, SENSOR2_GREEN_CURRENT);
@@ -1327,6 +1694,8 @@ HAL_StatusTypeDef MAX30101_InitGreen(I2C_HandleTypeDef *hi2c) {
 	if (status != HAL_OK)
 
 		return status;
+
+
 
 	/* Enable Green in SLOT1; disable SLOT2 */
 
@@ -1338,6 +1707,8 @@ HAL_StatusTypeDef MAX30101_InitGreen(I2C_HandleTypeDef *hi2c) {
 
 		return status;
 
+
+
 	/* Disable SLOT3 and SLOT4 */
 
 	status = MAX30102_WriteReg(hi2c,
@@ -1347,6 +1718,8 @@ HAL_StatusTypeDef MAX30101_InitGreen(I2C_HandleTypeDef *hi2c) {
 	if (status != HAL_OK)
 
 		return status;
+
+
 
 	/* Reset FIFO pointers */
 
@@ -1358,6 +1731,8 @@ HAL_StatusTypeDef MAX30101_InitGreen(I2C_HandleTypeDef *hi2c) {
 
 		return status;
 
+
+
 	status = MAX30102_WriteReg(hi2c,
 
 	MAX30102_REG_OVF_COUNTER, 0x00);
@@ -1366,6 +1741,8 @@ HAL_StatusTypeDef MAX30101_InitGreen(I2C_HandleTypeDef *hi2c) {
 
 		return status;
 
+
+
 	status = MAX30102_WriteReg(hi2c,
 
 	MAX30102_REG_FIFO_RD_PTR, 0x00);
@@ -1373,6 +1750,8 @@ HAL_StatusTypeDef MAX30101_InitGreen(I2C_HandleTypeDef *hi2c) {
 	if (status != HAL_OK)
 
 		return status;
+
+
 
 	/* Enable PPG Ready interrupt */
 
@@ -1384,15 +1763,21 @@ HAL_StatusTypeDef MAX30101_InitGreen(I2C_HandleTypeDef *hi2c) {
 
 		return status;
 
+
+
 	/* Start Multi-LED Mode */
 
 	status = MAX30102_WriteReg(hi2c,
 
 	MAX30102_REG_MODE_CONFIG, 0x07);
 
+
+
 	return status;
 
 }
+
+
 
 /* Green Light Data Reading */
 
@@ -1401,6 +1786,8 @@ HAL_StatusTypeDef MAX30101_ReadGreen(I2C_HandleTypeDef *hi2c, uint32_t *green) {
 	uint8_t data[3];
 
 	HAL_StatusTypeDef status;
+
+
 
 	/* Read one Green FIFO sample */
 
@@ -1412,9 +1799,13 @@ HAL_StatusTypeDef MAX30101_ReadGreen(I2C_HandleTypeDef *hi2c, uint32_t *green) {
 
 	I2C_MEMADD_SIZE_8BIT, data, 3, 100);
 
+
+
 	if (status != HAL_OK)
 
 		return status;
+
+
 
 	/* Convert 3 bytes into 18-bit ADC measurement */
 
@@ -1422,31 +1813,47 @@ HAL_StatusTypeDef MAX30101_ReadGreen(I2C_HandleTypeDef *hi2c, uint32_t *green) {
 
 			| (uint32_t) data[2];
 
+
+
 	*green &= 0x3FFFF;
+
+
 
 	return HAL_OK;
 
 }
 
+
+
 /* Samples Available Function */
 
 uint8_t MAX30102_SamplesAvailable(I2C_HandleTypeDef *hi2c) {
+
+
 
 	uint8_t write_ptr;
 
 	uint8_t read_ptr;
 
+
+
 	if (MAX30102_ReadReg(hi2c, MAX30102_REG_FIFO_WR_PTR, &write_ptr) != HAL_OK)
 
 		return 0;
+
+
 
 	if (MAX30102_ReadReg(hi2c, MAX30102_REG_FIFO_RD_PTR, &read_ptr) != HAL_OK)
 
 		return 0;
 
+
+
 	return (write_ptr - read_ptr) & 0x1F;
 
 }
+
+
 
 /* Read Sample Function */
 
@@ -1454,9 +1861,13 @@ HAL_StatusTypeDef MAX30102_ReadSample(I2C_HandleTypeDef *hi2c, uint32_t *red,
 
 		uint32_t *ir) {
 
+
+
 	uint8_t data[6];
 
 	HAL_StatusTypeDef status;
+
+
 
 	status = HAL_I2C_Mem_Read(hi2c,
 
@@ -1466,13 +1877,21 @@ HAL_StatusTypeDef MAX30102_ReadSample(I2C_HandleTypeDef *hi2c, uint32_t *red,
 
 	I2C_MEMADD_SIZE_8BIT, data, 6, 100);
 
+
+
 	if (status != HAL_OK)
 
 		return status;
 
+
+
 	*red = ((uint32_t) data[0] << 16) | ((uint32_t) data[1] << 8) | data[2];
 
+
+
 	*ir = ((uint32_t) data[3] << 16) | ((uint32_t) data[4] << 8) | data[5];
+
+
 
 	/* MAX30102 ADC data is 18 bits */
 
@@ -1480,9 +1899,13 @@ HAL_StatusTypeDef MAX30102_ReadSample(I2C_HandleTypeDef *hi2c, uint32_t *red,
 
 	*ir &= 0x3FFFF;
 
+
+
 	return HAL_OK;
 
 }
+
+
 
 void PPG_StoreSample(uint32_t timestamp_ir_ms, uint32_t timestamp_gr_ms,
 
@@ -1490,7 +1913,11 @@ void PPG_StoreSample(uint32_t timestamp_ir_ms, uint32_t timestamp_gr_ms,
 
 	ppg_buffer[ppg_write_index].timestamp_ir_ms = timestamp_ir_ms;
 
+
+
 	ppg_buffer[ppg_write_index].timestamp_gr_ms = timestamp_gr_ms;
+
+
 
 	ppg_buffer[ppg_write_index].red1 = red1;
 
@@ -1498,17 +1925,25 @@ void PPG_StoreSample(uint32_t timestamp_ir_ms, uint32_t timestamp_gr_ms,
 
 	ppg_buffer[ppg_write_index].green2 = green2;
 
+
+
 	ppg_write_index++;
+
+
 
 	if (ppg_write_index >= PPG_BUFFER_SIZE) {
 
 		ppg_write_index = 0;
+
+
 
 		HAL_GPIO_TogglePin(LD4_GPIO_Port, LD4_Pin);
 
 	}
 
 }
+
+
 
 void PPG_HandleSample(uint8_t sensor_number, uint32_t red, uint32_t ir,
                       uint32_t green) {
@@ -1702,6 +2137,8 @@ static void Heartbeat_RunTest(void) {
 //           (unsigned long)i2c_error_count2);
 }
 
+
+
 /* Run only after acquisition is stopped and FindHeartbeats has completed.
  * Quality status 0 means GOOD; other enum values identify rejection causes.
  * No floating-point printf support required for SWV telemetry.
@@ -1742,51 +2179,51 @@ static void SignalQuality_RunTest(void) {
     signal_quality_test_done = 1U;
 }
 
-/* End-to-end integration test, using already detected peaks. No floating
- * printf needed: display measurements in tenths as unsigned/signed integers.
- * Peaks are paired by ordinal position, not proven to be the same heartbeat.
- */
+/* Experimental HR-dominant hybrid model. Calibration persists across batches. */
 static void BP_RunEndToEndTest(void) {
     double ptt_values_ms[HEARTBEAT_MAX_BEATS];
     double average_ptt_ms = -1.0;
+    double sbp, dbp;
+    double hr_diff = (double)finger_bpm - (double)wrist_bpm;
+    if (hr_diff < 0.0) hr_diff = -hr_diff;
+    printf("BP_TEST,begin,experimental_hr_dominant\r\n");
+    if (hr_diff > 15.0) {
+        printf("BP_TEST,skipped,hr_disagreement\r\n");
+        return;
+    }
     int pairs = CalculatePTTFromBeats(wrist_beat_indices, wrist_beat_count,
                                      finger_beat_indices, finger_beat_count,
                                      PPG_SAMPLE_RATE_HZ, ptt_values_ms,
                                      HEARTBEAT_MAX_BEATS, &average_ptt_ms);
     bp_ptt_pair_count = pairs;
-    printf("\r\nBP_TEST,begin,provisional_index_based\r\n");
-    printf("BP_TEST,samples,finger,%u,wrist,%u\r\n",
-           (unsigned)finger_ir_count, (unsigned)wrist_green_count);
-    if (finger_ir_count != wrist_green_count)
-        printf("BP_TEST,note,unequal_sample_counts_ignored\r\n");
-    if (pairs == 0) {
-        printf("BP_TEST,error,no_paired_beats\r\n");
+    if (pairs < 5) {
+        printf("BP_TEST,skipped,insufficient_ptt_pairs,%d\r\n", pairs);
         return;
     }
-    if (finger_beat_count != wrist_beat_count)
-        printf("BP_TEST,note,unmatched_extra_beats_ignored\r\n");
-    printf("BP_PTT,beat,wrist_index,finger_index,ptt_ms_x10\r\n");
-    for (int i = 0; i < pairs; ++i) {
-        unsigned long ptt_x10 = (unsigned long)(ptt_values_ms[i] * 10.0 + 0.5);
-        printf("BP_PTT,%d,%d,%d,%lu\r\n", i + 1,
-               wrist_beat_indices[i], finger_beat_indices[i], ptt_x10);
-    }
     bp_average_ptt_ms = average_ptt_ms;
-    bp_estimated_sbp_mmhg = EstimateSBP(average_ptt_ms);
-    bp_estimated_dbp_mmhg = EstimateDBP(average_ptt_ms);
-
-    /* Signed fixed-point conversion: handles negative placeholder outputs. */
-    long ptt_x10 = (long)(average_ptt_ms * 10.0 + 0.5);
-    double sbp10 = bp_estimated_sbp_mmhg * 10.0;
-    double dbp10 = bp_estimated_dbp_mmhg * 10.0;
-    long sbp_x10 = (long)(sbp10 + (sbp10 >= 0.0 ? 0.5 : -0.5));
-    long dbp_x10 = (long)(dbp10 + (dbp10 >= 0.0 ? 0.5 : -0.5));
     printf("BP_RESULT,pairs,%d\r\n", pairs);
-    printf("BP_RESULT,average_ptt_ms_x10,%ld\r\n", ptt_x10);
-    printf("BP_RESULT,estimated_sbp_mmhg_x10,%ld\r\n", sbp_x10);
-    printf("BP_RESULT,estimated_dbp_mmhg_x10,%ld\r\n", dbp_x10);
-    bp_result_valid = 1;
-    printf("BP_TEST,end,not_medically_validated\r\n");
+    printf("BP_RESULT,finger_hr_x10,%ld\r\n", (long)(finger_bpm * 10.0 + 0.5));
+    printf("BP_RESULT,average_ptt_ms_x10,%ld\r\n", (long)(average_ptt_ms * 10.0 + 0.5));
+    int result = BP_Update(finger_bpm, average_ptt_ms, &sbp, &dbp);
+    if (result < 0) {
+        printf("BP_TEST,skipped,invalid_model_input\r\n");
+        return;
+    }
+    if (result == 0) {
+        printf("BP_CAL,accepted,%d,%d,assumed_120_80\r\n", BP_CalibrationCount(), BP_CALIBRATION_BATCHES);
+        if (BP_CalibrationCount() == BP_CALIBRATION_BATCHES) {
+            printf("BP_CAL,ready,reference_hr_x10,%ld,reference_ptt_ms_x10,%ld\r\n",
+                   (long)(BP_ReferenceHR() * 10.0 + 0.5),
+                   (long)(BP_ReferencePTT() * 10.0 + 0.5));
+        }
+        return;
+    }
+    bp_estimated_sbp_mmhg = sbp;
+    bp_estimated_dbp_mmhg = dbp;
+    printf("BP_RESULT,estimated_sbp_mmhg_x10,%ld\r\n", (long)(sbp * 10.0 + 0.5));
+    printf("BP_RESULT,estimated_dbp_mmhg_x10,%ld\r\n", (long)(dbp * 10.0 + 0.5));
+    bp_result_valid = 1; /* Model computed, not clinical validity. */
+    printf("BP_TEST,end,assumed_calibration_not_medically_validated\r\n");
 }
 
 /* Interrupt Function */
@@ -1801,6 +2238,8 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
 
 		max30102_data_ready1 = 1;
 
+
+
 		/* Toggle LED every 50 interrupts */
 
 		if ((interrupt_count1 % 50) == 0) {
@@ -1808,6 +2247,8 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
 			HAL_GPIO_TogglePin(LD3_GPIO_Port, LD3_Pin);
 
 		}
+
+
 
 	} else if (GPIO_Pin == DRDY_2_Pin) {
 
@@ -1825,17 +2266,23 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
 
 }
 
+
+
 void PPG_HandleInterrupt(I2C_HandleTypeDef *hi2c, uint8_t sensor_number) {
 
 	uint8_t interrupt_status;
 
 	uint8_t samples;
 
+
+
 	/* Read and clear interrupt status */
 
 	if (MAX30102_ReadReg(hi2c,
 
 	MAX30102_REG_INT_STATUS1, &interrupt_status) != HAL_OK) {
+
+
 
 		if (sensor_number == 1) {
 
@@ -1855,9 +2302,13 @@ void PPG_HandleInterrupt(I2C_HandleTypeDef *hi2c, uint8_t sensor_number) {
 
 		}
 
+
+
 		return;
 
 	}
+
+
 
 	/* Successful interrupt-status read */
 
@@ -1869,13 +2320,21 @@ void PPG_HandleInterrupt(I2C_HandleTypeDef *hi2c, uint8_t sensor_number) {
 
 		sensor_status2 = MAX30102_OK;
 
+
+
 	/* Check PPG Ready interrupt */
 
 	if (interrupt_status & 0x40) {
 
+
+
 		samples = MAX30102_SamplesAvailable(hi2c);
 
+
+
 		while (samples > 0) {
+
+
 
 			/* Stop when combined sample limit is reached */
 
@@ -1884,25 +2343,37 @@ void PPG_HandleInterrupt(I2C_HandleTypeDef *hi2c, uint8_t sensor_number) {
                 break;
             }
 
+
+
 			uint32_t ppg_red = 0;
 
 			uint32_t ppg_ir = 0;
 
 			uint32_t ppg_green = 0;
 
+
+
 			HAL_StatusTypeDef read_status;
+
+
 
 			/* Sensor 1: Red + IR */
 
 			if (sensor_number == 1) {
 
+
+
 				read_status = MAX30102_ReadSample(hi2c, &ppg_red, &ppg_ir);
 
 			}
 
+
+
 			/* Sensor 2: Green */
 
 			else if (sensor_number == 2) {
+
+
 
 				read_status = MAX30101_ReadGreen(hi2c, &ppg_green);
 
@@ -1912,11 +2383,19 @@ void PPG_HandleInterrupt(I2C_HandleTypeDef *hi2c, uint8_t sensor_number) {
 
 			}
 
+
+
 			if (read_status == HAL_OK) {
+
+
 
 				PPG_HandleSample(sensor_number, ppg_red, ppg_ir, ppg_green);
 
+
+
 			} else {
+
+
 
 				if (sensor_number == 1) {
 
@@ -1940,9 +2419,13 @@ void PPG_HandleInterrupt(I2C_HandleTypeDef *hi2c, uint8_t sensor_number) {
 
 				}
 
+
+
 				break;
 
 			}
+
+
 
 			samples--;
 
@@ -1952,6 +2435,8 @@ void PPG_HandleInterrupt(I2C_HandleTypeDef *hi2c, uint8_t sensor_number) {
 
 }
 
+
+
 /* Configure MAX30102 LED Drive Current */
 
 HAL_StatusTypeDef MAX30102_SetLEDCurrent(I2C_HandleTypeDef *hi2c,
@@ -1960,29 +2445,41 @@ HAL_StatusTypeDef MAX30102_SetLEDCurrent(I2C_HandleTypeDef *hi2c,
 
 	HAL_StatusTypeDef status;
 
+
+
 	/* Configure RED LED current */
 
 	status = MAX30102_WriteReg(hi2c, MAX30102_REG_LED1_PA, red_current);
+
+
 
 	if (status != HAL_OK) {
 
 		return status;
 
 	}
+
+
 
 	/* Configure IR LED current */
 
 	status = MAX30102_WriteReg(hi2c, MAX30102_REG_LED2_PA, ir_current);
 
+
+
 	if (status != HAL_OK) {
 
 		return status;
 
 	}
 
+
+
 	return HAL_OK;
 
 }
+
+
 
 /* Shutdown MAX30101 or MAX30102 */
 
@@ -1992,23 +2489,33 @@ HAL_StatusTypeDef MAX3010x_Shutdown(I2C_HandleTypeDef *hi2c) {
 
 	uint8_t mode;
 
+
+
 	/* Disable sensor interrupts */
 
 	status = MAX30102_WriteReg(hi2c,
 
 	MAX30102_REG_INT_ENABLE1, 0x00);
 
+
+
 	if (status != HAL_OK)
 
 		return status;
+
+
 
 	status = MAX30102_WriteReg(hi2c,
 
 	MAX30102_REG_INT_ENABLE2, 0x00);
 
+
+
 	if (status != HAL_OK)
 
 		return status;
+
+
 
 	/* Read existing sensor mode */
 
@@ -2016,31 +2523,45 @@ HAL_StatusTypeDef MAX3010x_Shutdown(I2C_HandleTypeDef *hi2c) {
 
 	MAX30102_REG_MODE_CONFIG, &mode);
 
+
+
 	if (status != HAL_OK)
 
 		return status;
+
+
 
 	/* Set shutdown bit while preserving mode */
 
 	mode |= 0x80;
 
+
+
 	status = MAX30102_WriteReg(hi2c,
 
 	MAX30102_REG_MODE_CONFIG, mode);
+
+
 
 	return status;
 
 }
 
-////
+
 
 ////
 
 ////
 
 ////
+
+////
+
+
 
 /* USER CODE END 4 */
+
+
 
 /**
 

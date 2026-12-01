@@ -1,5 +1,6 @@
 #include "PTTCalc.h"
 #include "heartbeat.h"
+#include <math.h>
 
 #define PTT_MAX_BEATS 32
 
@@ -34,21 +35,35 @@ int CalculatePTTFromBeats(const int wrist_beats[], int num_wrist_beats,
     if (average_ptt_ms) *average_ptt_ms = -1.0;
     if (!wrist_beats || !finger_beats || !ptt_values_ms || !average_ptt_ms ||
         num_wrist_beats <= 0 || num_finger_beats <= 0 || max_values <= 0 ||
-        sample_rate_hz <= 0.0)
+        !isfinite(sample_rate_hz) || sample_rate_hz <= 0.0)
         return 0;
 
-    int pairs = num_wrist_beats;
-    if (num_finger_beats < pairs) pairs = num_finger_beats;
-    if (max_values < pairs) pairs = max_values;
-
+    /* Experimental unsigned peak delay, not validated physiological PTT.
+     * Match nearest available finger peak, preserving order and avoiding reuse.
+     * A zero/under-resolution match is consumed but not counted. */
+    int pairs = 0, f = 0;
     double sum_ms = 0.0;
-    for (int i = 0; i < pairs; ++i) {
-        /* abs without stdlib: sample indices are small, nonnegative ints. */
-        int difference = finger_beats[i] - wrist_beats[i];
-        if (difference < 0) difference = -difference;
-        ptt_values_ms[i] = (1000.0 * (double)difference) / sample_rate_hz;
-        sum_ms += ptt_values_ms[i];
+    for (int w = 0; w < num_wrist_beats && pairs < max_values; ++w) {
+        while (f < num_finger_beats &&
+               1000.0 * ((double)finger_beats[f] - wrist_beats[w]) / sample_rate_hz < -150.0)
+            ++f;
+        int best = -1;
+        double best_ms = 151.0;
+        for (int j = f; j < num_finger_beats; ++j) {
+            double dt = 1000.0 * ((double)finger_beats[j] - wrist_beats[w]) / sample_rate_hz;
+            if (dt > 150.0) break;
+            double magnitude = fabs(dt);
+            if (magnitude < best_ms) {
+                best = j;
+                best_ms = magnitude;
+            }
+        }
+        if (best < 0) continue;
+        f = best + 1;
+        if (best_ms < 10.0) continue;
+        ptt_values_ms[pairs++] = best_ms;
+        sum_ms += best_ms;
     }
-    *average_ptt_ms = sum_ms / (double)pairs;
+    if (pairs) *average_ptt_ms = sum_ms / pairs;
     return pairs;
 }
