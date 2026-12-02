@@ -4,12 +4,12 @@
 #define HB_MAX_SAMPLES 700
 #define HB_BASELINE_WINDOW 101
 #define HB_SMOOTH_WINDOW 5
-#define HB_THRESHOLD_FRACTION 0.35
+#define HB_THRESHOLD_FRACTION 0.4
 #define HB_MIN_BPM 40.0
-#define HB_MAX_BPM 140.0
+#define HB_MAX_BPM 150.0
 #define HB_PEAK_WINDOW 5
 
-/* Workspace is static to avoid ~5.6 KB temporary stack allocation. */
+
 static double hb_filtered[HB_MAX_SAMPLES];
 
 int FindHeartbeats(const double *ppg, int n, double sample_rate,
@@ -37,9 +37,7 @@ int FindHeartbeats(const double *ppg, int n, double sample_rate,
         hb_filtered[i] = ppg[i] - baseline / (double)count;
     }
 
-    /* Moving-average in-place via a small window computed from original
-       high-frequency residuals would need another buffer; use a 5-sample
-       delayed streaming average instead. */
+
     double window[HB_SMOOTH_WINDOW] = {0};
     double rolling_sum = 0.0;
     for (i = 0; i < n; ++i) {

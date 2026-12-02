@@ -43,7 +43,7 @@ static void draw_line(int n, const char* text) {
 //init UI
 void UI_Init(void) {
     ILI9341_FillScreen(UI_BG);
-    UI_SetStatus("MEASURING");
+    UI_SetStatus("IDLE");
     UI_SetBattery(-1);
     UI_SetBP(0, 0);
     UI_SetHR(0);

@@ -53,6 +53,7 @@
 #include "SignalQuality.h"
 #include "ili9341.h"
 #include "ui.h"
+#include "DeviceState.h"
 
 
 
@@ -389,6 +390,9 @@ volatile SignalQualityStatus wrist_quality_status = SIGNAL_QUALITY_INVALID_INPUT
 volatile uint8_t signal_quality_test_done = 0;
 volatile uint8_t signal_quality_both_good = 0;
 /* Values available in debugger for the current batch. */
+volatile DeviceState device_state = IDLE;
+volatile uint32_t button_single_count, button_double_count, button_long_count;
+volatile uint32_t heartbeat_run_count, quality_run_count, ptt_run_count;
 volatile uint32_t measurement_cycle = 0;
 volatile uint8_t bp_result_valid = 0;
 volatile double bp_average_ptt_ms = -1.0;
@@ -497,9 +501,35 @@ static void Heartbeat_RunTest(void);
 static void SignalQuality_RunTest(void);
 static void BP_RunEndToEndTest(void);
 static void Measurement_ResetBatch(void);
+
+/* Empirical contact thresholds for the current LED currents and hardware. */
+#define FINGER_CONTACT_MIN 10000.0
+#define WRIST_CONTACT_MIN 5000.0
+#define FINGER_RANGE_MIN 250.0
+#define WRIST_RANGE_MIN 100.0
+#define CONTACT_COVERAGE_PERCENT 95U
+
+/* Evaluate stored samples, not just the most recent reading or a single spike. */
+static int Contact_Check(const double *samples, unsigned count,
+                         double level, double min_range, unsigned *above) {
+    *above = 0;
+    if (count == 0) return 0;
+    double lo = samples[0], hi = samples[0];
+    for (unsigned i = 0; i < count; ++i) {
+        double v = samples[i];
+        if (v >= level) ++*above;
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+    }
+    if (*above * 100U < count * CONTACT_COVERAGE_PERCENT) return 0;
+    return hi - lo >= min_range ? 2 : 1;
+}
+
 static HAL_StatusTypeDef Measurement_PrepareSensor(I2C_HandleTypeDef *hi2c);
 static void Measurement_Start(void);
 static void Measurement_Stop(void);
+static uint8_t State_Poll(void);
+static void State_Enter(DeviceState next);
 /* USER CODE END PFP */
 
 
@@ -790,7 +820,11 @@ int main(void) {
 
     /* Start every batch from a stopped, empty sensor FIFO. */
     Measurement_Stop();
+    State_Enter(IDLE);
     while (1) {
+        if (State_Poll()) State_Enter(device_state);
+        if (device_state == IDLE) { HAL_Delay(1); continue; }
+        uint8_t cancelled = 0;
         Measurement_ResetBatch();
         printf("BATCH,begin,%lu\r\n", (unsigned long)measurement_cycle);
         Measurement_Start();
@@ -800,6 +834,7 @@ int main(void) {
         while ((finger_ir_count < MAX_PPG_SAMPLES ||
                 wrist_green_count < MAX_PPG_SAMPLES) &&
                (HAL_GetTick() - acquisition_start_ms < ACQUISITION_TIMEOUT_MS)) {
+            if (State_Poll()) { cancelled = 1; break; }
             if (finger_ir_count < MAX_PPG_SAMPLES &&
                 (max30102_data_ready1 || HAL_GPIO_ReadPin(DRDY_1_GPIO_Port, DRDY_1_Pin) == GPIO_PIN_RESET)) {
                 max30102_data_ready1 = 0;
@@ -814,8 +849,40 @@ int main(void) {
         heartbeat_test_timeout = (finger_ir_count < MAX_PPG_SAMPLES ||
                                   wrist_green_count < MAX_PPG_SAMPLES);
         Measurement_Stop();
+        if (cancelled || State_Poll()) {
+            printf("BATCH,cancelled,%lu\r\n", (unsigned long)measurement_cycle);
+            State_Enter(device_state);
+            continue;
+        }
+        /* Reject uncovered sensors before any heartbeat or calibration work. */
+        if (!heartbeat_test_timeout) {
+            unsigned finger_above, wrist_above;
+            int finger_contact = Contact_Check(finger_ir_samples, finger_ir_count,
+                FINGER_CONTACT_MIN, FINGER_RANGE_MIN, &finger_above);
+            int wrist_contact = Contact_Check(wrist_green_samples, wrist_green_count,
+                WRIST_CONTACT_MIN, WRIST_RANGE_MIN, &wrist_above);
+            printf("CONTACT,finger,%u,%u,%d,wrist,%u,%u,%d\r\n",
+                finger_above, (unsigned)finger_ir_count, finger_contact,
+                wrist_above, (unsigned)wrist_green_count, wrist_contact);
+            if (State_Poll()) { State_Enter(device_state); continue; }
+            if (finger_contact != 2 || wrist_contact != 2) {
+                const int no_contact = finger_contact == 0 || wrist_contact == 0;
+                bp_result_valid = 0;
+                signal_quality_both_good = 0;
+                UI_SetHR(0); UI_SetPTT(0); UI_SetBP(0, 0);
+                UI_SetStatus(no_contact ? "NO CONTACT" : "POOR SIGNAL");
+                printf("SQ_RESULT,both_good,0\r\n");
+                printf("BP_TEST,skipped,%s\r\n",
+                    no_contact ? "no_contact" : "insufficient_signal_amplitude");
+                heartbeat_test_done = 1;
+                printf("BATCH,end,%lu,valid,0\r\n", (unsigned long)measurement_cycle);
+                continue;
+            }
+        }
         Heartbeat_RunTest();
+        if (State_Poll()) { State_Enter(device_state); continue; }
         SignalQuality_RunTest();
+        if (State_Poll()) { State_Enter(device_state); continue; }
         if (heartbeat_test_timeout) {
             printf("BP_TEST,skipped,acquisition_timeout\r\n");
         } else if (signal_quality_both_good) {
@@ -823,18 +890,26 @@ int main(void) {
         } else {
             printf("BP_TEST,skipped,signal_quality_failed\r\n");
         }
+        if (State_Poll()) { State_Enter(device_state); continue; }
         /* Display only after sensor acquisition and processing have finished. */
         UI_SetHR(!heartbeat_test_timeout && finger_quality_status == SIGNAL_QUALITY_GOOD
                  ? (int)(finger_bpm + 0.5f) : 0);
         UI_SetPTT(bp_average_ptt_ms > 0.0 ? (int)(bp_average_ptt_ms + 0.5) : 0);
         UI_SetBP(bp_result_valid ? (int)(bp_estimated_sbp_mmhg + 0.5) : 0,
                  bp_result_valid ? (int)(bp_estimated_dbp_mmhg + 0.5) : 0);
-        UI_SetStatus(bp_result_valid ? "ESTIMATE" : heartbeat_test_timeout ? "TIMEOUT" :
+        char cal_status[13];
+        snprintf(cal_status, sizeof(cal_status), "CAL %d/%d", BP_CalibrationCount(), BP_CALIBRATION_BATCHES);
+        UI_SetStatus(device_state == CALIBRATION ? cal_status :
+                     bp_result_valid ? "PROCESSING" : heartbeat_test_timeout ? "TIMEOUT" :
                      !signal_quality_both_good ? "POOR SIGNAL" :
-                     BP_CalibrationCount() < BP_CALIBRATION_BATCHES ? "CALIBRATING" : "NO ESTIMATE");
+                     BP_CalibrationCount() < BP_CALIBRATION_BATCHES ? "NEED CAL" : "NO ESTIMATE");
         heartbeat_test_done = 1;
         printf("BATCH,end,%lu,valid,%u\r\n", (unsigned long)measurement_cycle,
                (unsigned)bp_result_valid);
+        if (device_state == CALIBRATION && BP_CalibrationCount() == BP_CALIBRATION_BATCHES) {
+            device_state = PROCESSING;
+            State_Enter(PROCESSING);
+        }
         /* USER CODE END WHILE */
         /* USER CODE BEGIN 3 */
     }
@@ -2066,6 +2141,35 @@ void PPG_HandleSample(uint8_t sensor_number, uint32_t red, uint32_t ir,
 }
 
 /* Reset only batch-local state; retain lifetime interrupt/error counters. */
+/* State changes are requested by polling; LCD updates occur only with sensors stopped. */
+static uint8_t State_Poll(void) {
+    ButtonEvent event = Button_Poll(HAL_GetTick(),
+        HAL_GPIO_ReadPin(B1_GPIO_Port, B1_Pin) == (BUTTON_ACTIVE_LEVEL ? GPIO_PIN_SET : GPIO_PIN_RESET));
+    if (event == PRESS_NONE) return 0;
+    DeviceState previous = device_state;
+    if (event == PRESS_SINGLE) ++button_single_count;
+    if (event == PRESS_DOUBLE) ++button_double_count;
+    if (event == PRESS_LONG) { ++button_long_count; BP_ResetCalibration(); }
+    device_state = State_Next(previous, event);
+    /* An idle double press is also logged, without starting a batch. */
+    return device_state != previous || event == PRESS_LONG || event == PRESS_DOUBLE;
+}
+static void State_Enter(DeviceState next) {
+    bp_result_valid = 0;
+    bp_average_ptt_ms = -1.0;
+    bp_estimated_sbp_mmhg = bp_estimated_dbp_mmhg = 0.0;
+    bp_ptt_pair_count = 0;
+    heartbeat_test_done = signal_quality_test_done = signal_quality_both_good = 0;
+    finger_quality_status = wrist_quality_status = SIGNAL_QUALITY_INVALID_INPUT;
+    finger_beat_count = wrist_beat_count = 0;
+    finger_bpm = wrist_bpm = 0.0f;
+    UI_SetBP(0, 0); UI_SetHR(0); UI_SetPTT(0);
+    UI_SetStatus(next == IDLE ? "IDLE" : next == CALIBRATION ? "CALIBRATION" :
+                 BP_CalibrationCount() < BP_CALIBRATION_BATCHES ? "NEED CAL" : "PROCESSING");
+    printf("STATE,%s,calibration,%d\r\n", next == IDLE ? "IDLE" :
+           next == CALIBRATION ? "CALIBRATION" : "PROCESSING", BP_CalibrationCount());
+}
+
 static void Measurement_ResetBatch(void) {
     ++measurement_cycle;
     finger_ir_count = wrist_green_count = 0;
@@ -2137,6 +2241,7 @@ static float Heartbeat_ComputeBPM(const int *beats, int count) {
 }
 
 static void Heartbeat_RunTest(void) {
+    ++heartbeat_run_count;
     finger_beat_count = FindHeartbeats(finger_ir_samples, finger_ir_count,
                                       PPG_SAMPLE_RATE_HZ, finger_beat_indices,
                                       HEARTBEAT_MAX_BEATS);
@@ -2231,6 +2336,7 @@ static void Heartbeat_RunTest(void) {
  * No floating-point printf support required for SWV telemetry.
  */
 static void SignalQuality_RunTest(void) {
+    ++quality_run_count;
     finger_quality_result = CheckSignalQuality(
         finger_ir_samples, (int)finger_ir_count, PPG_SAMPLE_RATE_HZ,
         finger_beat_indices, finger_beat_count);
@@ -2278,6 +2384,7 @@ static void BP_RunEndToEndTest(void) {
         printf("BP_TEST,skipped,hr_disagreement\r\n");
         return;
     }
+    ++ptt_run_count;
     int pairs = CalculatePTTFromBeats(wrist_beat_indices, wrist_beat_count,
                                      finger_beat_indices, finger_beat_count,
                                      PPG_SAMPLE_RATE_HZ, ptt_values_ms,
@@ -2291,6 +2398,10 @@ static void BP_RunEndToEndTest(void) {
     printf("BP_RESULT,pairs,%d\r\n", pairs);
     printf("BP_RESULT,finger_hr_x10,%ld\r\n", (long)(finger_bpm * 10.0 + 0.5));
     printf("BP_RESULT,average_ptt_ms_x10,%ld\r\n", (long)(average_ptt_ms * 10.0 + 0.5));
+    if (device_state == PROCESSING && BP_CalibrationCount() < BP_CALIBRATION_BATCHES) {
+        printf("BP_TEST,skipped,calibration_required\r\n");
+        return;
+    }
     int result = BP_Update(finger_bpm, average_ptt_ms, &sbp, &dbp);
     if (result < 0) {
         printf("BP_TEST,skipped,invalid_model_input\r\n");
