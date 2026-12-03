@@ -2,11 +2,11 @@
 #include <math.h>
 #define REFERENCE_SBP_MMHG 120.0
 #define REFERENCE_DBP_MMHG 80.0
-#define SBP_HR_GAIN 0.50
-#define DBP_HR_GAIN 0.20
-#define SBP_PTT_GAIN (-0.05)
-#define DBP_PTT_GAIN (-0.02)
-#define MAX_PTT_DEVIATION_MS 100
+#define SBP_HR_GAIN 0.75
+#define DBP_HR_GAIN 0.35
+#define SBP_PTT_GAIN (-0.1)
+#define DBP_PTT_GAIN (-0.05)
+#define MAX_PTT_DEVIATION_MS 150
 static int count;
 static double reference_hr, reference_ptt;
 void BP_ResetCalibration(void) { count = 0; reference_hr = reference_ptt = 0.0; }

@@ -217,6 +217,7 @@ typedef struct {
 #define HEARTBEAT_MAX_BEATS 32
 /* Debug-only matching window: wrist pulse is expected before finger pulse. */
 #define PEAK_MATCH_MAX_LAG_MS 300U
+#define SENSOR_RESYNC_INTERVAL 5U
 
 
 
@@ -403,6 +404,8 @@ volatile uint32_t pcb_red_raw = 0;
 volatile uint32_t pcb_ir_raw = 0;
 volatile uint32_t pcb_finger_samples = 0;
 volatile uint32_t pcb_i2c_error = 0;
+volatile uint32_t sensor_resync_count = 0;
+static uint32_t last_resync_cycle = 0;
 
 /* USER CODE END PV */
 
@@ -1606,6 +1609,7 @@ static void MX_GPIO_Init(void) {
     HAL_GPIO_Init(GPIOF,&GPIO_InitStruct);
     GPIO_InitStruct.Pin=B1_Pin;
     GPIO_InitStruct.Mode=GPIO_MODE_INPUT;
+    GPIO_InitStruct.Pull=GPIO_PULLUP; /* R4 active-low button */
     HAL_GPIO_Init(B1_GPIO_Port,&GPIO_InitStruct);
     GPIO_InitStruct.Mode=GPIO_MODE_IT_FALLING;
     GPIO_InitStruct.Pull=GPIO_PULLUP;
@@ -2331,23 +2335,63 @@ static HAL_StatusTypeDef Measurement_PrepareSensor(I2C_HandleTypeDef *hi2c) {
     return HAL_OK;
 }
 
-static void Measurement_Start(void) {
+static void Measurement_Start(void)
+{
+    /* Periodically reset and reinitialize both sensors */
+    if ((measurement_cycle - last_resync_cycle)
+            >= SENSOR_RESYNC_INTERVAL)
+    {
+        printf("SENSOR_RESYNC,begin,%lu\r\n",
+               (unsigned long)measurement_cycle);
+
+        /* Keep acquisition interrupts disabled */
+        HAL_NVIC_DisableIRQ(EXTI1_IRQn);
+        HAL_NVIC_DisableIRQ(EXTI9_5_IRQn);
+
+        /* Finger: MAX30102 on I2C2 */
+        if (MAX30102_Init(&hi2c2) != HAL_OK)
+            Error_Handler();
+
+        /* Wrist: MAX30101 on I2C1 */
+        if (MAX30101_InitGreen(&hi2c1) != HAL_OK)
+            Error_Handler();
+
+        /* Return both sensors to shutdown */
+        Measurement_Stop();
+
+        HAL_Delay(20);
+
+        last_resync_cycle = measurement_cycle;
+        sensor_resync_count++;
+
+        printf("SENSOR_RESYNC,complete,%lu\r\n",
+               (unsigned long)sensor_resync_count);
+    }
+
+    /* Existing FIFO and interrupt preparation */
     if (Measurement_PrepareSensor(&hi2c2) != HAL_OK ||
         Measurement_PrepareSensor(&hi2c1) != HAL_OK)
         Error_Handler();
 
-    max30102_data_ready1 = max30102_data_ready2 = 0;
+    max30102_data_ready1 = 0;
+    max30102_data_ready2 = 0;
+
     __HAL_GPIO_EXTI_CLEAR_IT(DRDY_1_Pin);
     __HAL_GPIO_EXTI_CLEAR_IT(DRDY_2_Pin);
+
     HAL_NVIC_ClearPendingIRQ(EXTI1_IRQn);
     HAL_NVIC_ClearPendingIRQ(EXTI9_5_IRQn);
+
     HAL_NVIC_EnableIRQ(EXTI1_IRQn);
     HAL_NVIC_EnableIRQ(EXTI9_5_IRQn);
 
     acquisition_start_ms = HAL_GetTick();
-    /* Restore configured operating modes; clears shutdown bit (bit 7). */
-    if (MAX30102_WriteReg(&hi2c2, MAX30102_REG_MODE_CONFIG, 0x03) != HAL_OK ||
-        MAX30102_WriteReg(&hi2c1, MAX30102_REG_MODE_CONFIG, 0x07) != HAL_OK)
+
+    /* Restart both sensors */
+    if (MAX30102_WriteReg(&hi2c2,
+            MAX30102_REG_MODE_CONFIG, 0x03) != HAL_OK ||
+        MAX30102_WriteReg(&hi2c1,
+            MAX30102_REG_MODE_CONFIG, 0x07) != HAL_OK)
         Error_Handler();
 }
 
