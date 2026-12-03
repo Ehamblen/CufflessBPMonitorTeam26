@@ -19,8 +19,7 @@
 
 //returns the y value for where data is displayed (n: 0 = BP, 1 = HR, 2 = PTT)
 static uint16_t line_y(int n) {
-    uint16_t block = 3 * LINE_FONT.height + 2 * LINE_GAP; //text block of PTT,BP,HR
-    return (ILI9341_HEIGHT - block) / 2 + n * (LINE_FONT.height + LINE_GAP);
+    return 32 + n * (LINE_FONT.height + 4);
 }
 
 // creates center alignment for all data text in a fixed field of 20 chars max
@@ -48,6 +47,7 @@ void UI_Init(void) {
     UI_SetBP(0, 0);
     UI_SetHR(0);
     UI_SetPTT(0);
+    UI_ClearDiagnostics();
 }
 
 //sets status
@@ -106,4 +106,71 @@ void UI_SetPTT(int ms) {
     	snprintf(buf, sizeof(buf), "PTT: -- ms");
     }
     draw_line(2, buf); //draws it on the 3rd line in data block
+}
+
+/* Fixed-width diagnostic rows: 32 x 7 = 224 pixels on the 240px LCD. */
+static void diag_line(uint16_t y, const char *text, uint16_t color)
+{
+    char line[33];
+    snprintf(line, sizeof(line), "%-32.32s", text);
+    ILI9341_WriteString(8, y, line, Font_7x10, color, UI_BG);
+}
+
+void UI_SetAcquisition(unsigned finger, unsigned wrist, unsigned target,
+                       uint32_t elapsed_ms)
+{
+    char buf[64];
+    snprintf(buf, sizeof(buf), "Finger: %u/%u samples", finger, target);
+    diag_line(116, buf, UI_FG);
+    snprintf(buf, sizeof(buf), "Wrist:  %u/%u samples", wrist, target);
+    diag_line(130, buf, UI_FG);
+    snprintf(buf, sizeof(buf), "Acq time: %lu ms", (unsigned long)elapsed_ms);
+    diag_line(144, buf, UI_FG);
+}
+
+void UI_SetLastPeak(unsigned wrist, int beat, int index, uint32_t time_ms,
+                    uint32_t raw)
+{
+    uint16_t y = wrist ? 230 : 172;
+    char buf[64];
+    diag_line(y, wrist ? "WRIST GREEN - LAST PEAK" : "FINGER IR - LAST PEAK", ILI9341_CYAN);
+    if (beat < 0 || index < 0) {
+        diag_line(y + 14, "Beat: --  Index: --", UI_FG);
+        diag_line(y + 28, "Time: -- ms", UI_FG);
+        diag_line(y + 42, "Raw: --", UI_FG);
+        return;
+    }
+    snprintf(buf, sizeof(buf), "Beat: %d  Index: %d", beat, index);
+    diag_line(y + 14, buf, UI_FG);
+    snprintf(buf, sizeof(buf), "Time: %lu ms", (unsigned long)time_ms);
+    diag_line(y + 28, buf, UI_FG);
+    snprintf(buf, sizeof(buf), "Raw: %lu", (unsigned long)raw);
+    diag_line(y + 42, buf, UI_FG);
+}
+
+/* Two spare rows below the wrist peak, on the portrait 240x320 UI. */
+void UI_SetRejectReason(const char *finger, const char *wrist)
+{
+    char buf[33];
+    snprintf(buf, sizeof(buf), "Finger: %s", finger ? finger : "--");
+    diag_line(288, buf, finger ? ILI9341_YELLOW : UI_FG);
+    snprintf(buf, sizeof(buf), "Wrist: %s", wrist ? wrist : "--");
+    diag_line(302, buf, wrist ? ILI9341_YELLOW : UI_FG);
+}
+
+void UI_SetBPReason(const char *reason)
+{
+    diag_line(288, reason ? reason : "", ILI9341_YELLOW);
+    diag_line(302, "", UI_FG);
+}
+
+void UI_ClearDiagnostics(void)
+{
+    UI_SetBPReason(NULL);
+    diag_line(102, "ACQUISITION - LAST BATCH", ILI9341_CYAN);
+    diag_line(116, "Finger: -- samples", UI_FG);
+    diag_line(130, "Wrist:  -- samples", UI_FG);
+    diag_line(144, "Acq time: -- ms", UI_FG);
+    UI_SetLastPeak(0, -1, -1, 0, 0);
+    UI_SetLastPeak(1, -1, -1, 0, 0);
 }

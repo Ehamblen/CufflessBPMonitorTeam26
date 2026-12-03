@@ -107,10 +107,6 @@ SignalQualityResult CheckSignalQuality(
     }
 
     // 5. Check for ADC saturation.
-    //
-    // The MAX30102 has an 18-bit ADC. A sample near either
-    // rail is counted as saturated. The signal is rejected
-    // when at least 1% of samples are near an ADC rail.
     for (i = 0; i < num_samples; i++)
     {
         if (ppg[i] <= ADC_MIN_VALUE + ADC_RAIL_MARGIN ||

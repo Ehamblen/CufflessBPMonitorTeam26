@@ -16,7 +16,7 @@ double BP_ReferencePTT(void) { return reference_ptt; }
 int BP_Update(double finger_hr, double ptt_ms, double *sbp, double *dbp)
 {
     if (!sbp || !dbp || !isfinite(finger_hr) || !isfinite(ptt_ms) ||
-        finger_hr < 40.0 || finger_hr > 140.0 || ptt_ms < 10.0 || ptt_ms > 150.0)
+        finger_hr < 40.0 || finger_hr > 200.0 || ptt_ms < 10.0 || ptt_ms > 150.0)
         return -1;
     if (count < BP_CALIBRATION_BATCHES) {
         ++count;
@@ -25,7 +25,7 @@ int BP_Update(double finger_hr, double ptt_ms, double *sbp, double *dbp)
         return 0;
     }
     if (!isfinite(reference_hr) || !isfinite(reference_ptt) ||
-        reference_hr < 40.0 || reference_hr > 140.0 ||
+        reference_hr < 40.0 || reference_hr > 200.0 ||
         reference_ptt < 10.0 || reference_ptt > 150.0 ||
         !isfinite(SBP_HR_GAIN) || !isfinite(DBP_HR_GAIN) ||
         !isfinite(SBP_PTT_GAIN) || !isfinite(DBP_PTT_GAIN) ||

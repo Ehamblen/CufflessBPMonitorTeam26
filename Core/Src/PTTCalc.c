@@ -38,9 +38,9 @@ int CalculatePTTFromBeats(const int wrist_beats[], int num_wrist_beats,
         !isfinite(sample_rate_hz) || sample_rate_hz <= 0.0)
         return 0;
 
-    /* Experimental unsigned peak delay, not validated physiological PTT.
-     * Match nearest available finger peak, preserving order and avoiding reuse.
-     * A zero/under-resolution match is consumed but not counted. */
+    /* unsigned peak delay, not validated physiological PTT.
+     * match nearest available finger peak, preserving order and avoiding reuse.
+     * a zero/under-resolution match is consumed but not counted. */
     int pairs = 0, f = 0;
     double sum_ms = 0.0;
     for (int w = 0; w < num_wrist_beats && pairs < max_values; ++w) {

@@ -217,7 +217,6 @@ typedef struct {
 #define HEARTBEAT_MAX_BEATS 32
 /* Debug-only matching window: wrist pulse is expected before finger pulse. */
 #define PEAK_MATCH_MAX_LAG_MS 300U
-#define SENSOR_RESYNC_INTERVAL 5U
 
 
 
@@ -404,8 +403,6 @@ volatile uint32_t pcb_red_raw = 0;
 volatile uint32_t pcb_ir_raw = 0;
 volatile uint32_t pcb_finger_samples = 0;
 volatile uint32_t pcb_i2c_error = 0;
-volatile uint32_t sensor_resync_count = 0;
-static uint32_t last_resync_cycle = 0;
 
 /* USER CODE END PV */
 
@@ -506,7 +503,9 @@ HAL_StatusTypeDef MAX3010x_Shutdown(I2C_HandleTypeDef *hi2c);
 static float Heartbeat_ComputeBPM(const int *beats, int count);
 static void Heartbeat_RunTest(void);
 static void SignalQuality_RunTest(void);
-static void BP_RunEndToEndTest(void);
+static const char *BP_RunEndToEndTest(void);
+static const char *QualityReason(SignalQualityStatus status);
+static const char *ContactReason(int contact);
 static void Measurement_ResetBatch(void);
 
 /* Empirical contact thresholds for the current LED currents and hardware. */
@@ -1033,6 +1032,7 @@ int main(void) {
                 PPG_HandleInterrupt(&hi2c1, 2);
             }
         }
+        uint32_t acquisition_elapsed_ms = HAL_GetTick() - acquisition_start_ms;
         heartbeat_test_timeout = (finger_ir_count < MAX_PPG_SAMPLES ||
                                   wrist_green_count < MAX_PPG_SAMPLES);
         Measurement_Stop();
@@ -1056,8 +1056,12 @@ int main(void) {
                 const int no_contact = finger_contact == 0 || wrist_contact == 0;
                 bp_result_valid = 0;
                 signal_quality_both_good = 0;
+                UI_SetAcquisition(finger_ir_count, wrist_green_count, MAX_PPG_SAMPLES, acquisition_elapsed_ms);
+                UI_SetLastPeak(0, -1, -1, 0, 0);
+                UI_SetLastPeak(1, -1, -1, 0, 0);
                 UI_SetHR(0); UI_SetPTT(0); UI_SetBP(0, 0);
                 UI_SetStatus(no_contact ? "NO CONTACT" : "POOR SIGNAL");
+                UI_SetRejectReason(ContactReason(finger_contact), ContactReason(wrist_contact));
                 printf("SQ_RESULT,both_good,0\r\n");
                 printf("BP_TEST,skipped,%s\r\n",
                     no_contact ? "no_contact" : "insufficient_signal_amplitude");
@@ -1070,15 +1074,30 @@ int main(void) {
         if (State_Poll()) { State_Enter(device_state); continue; }
         SignalQuality_RunTest();
         if (State_Poll()) { State_Enter(device_state); continue; }
+        const char *bp_reason = NULL;
         if (heartbeat_test_timeout) {
             printf("BP_TEST,skipped,acquisition_timeout\r\n");
         } else if (signal_quality_both_good) {
-            BP_RunEndToEndTest();
+            bp_reason = BP_RunEndToEndTest();
         } else {
             printf("BP_TEST,skipped,signal_quality_failed\r\n");
         }
         if (State_Poll()) { State_Enter(device_state); continue; }
         /* Display only after sensor acquisition and processing have finished. */
+        UI_SetAcquisition(finger_ir_count, wrist_green_count, MAX_PPG_SAMPLES,
+                          acquisition_elapsed_ms);
+        int fi = (finger_beat_count > 0 && finger_beat_count <= HEARTBEAT_MAX_BEATS)
+                 ? finger_beat_indices[finger_beat_count - 1] : -1;
+        int wi = (wrist_beat_count > 0 && wrist_beat_count <= HEARTBEAT_MAX_BEATS)
+                 ? wrist_beat_indices[wrist_beat_count - 1] : -1;
+        if (fi >= 0 && fi < finger_ir_count)
+            UI_SetLastPeak(0, finger_beat_count - 1, fi,
+                           finger_sample_time_ms[fi], (uint32_t)finger_ir_samples[fi]);
+        else UI_SetLastPeak(0, -1, -1, 0, 0);
+        if (wi >= 0 && wi < wrist_green_count)
+            UI_SetLastPeak(1, wrist_beat_count - 1, wi,
+                           wrist_sample_time_ms[wi], (uint32_t)wrist_green_samples[wi]);
+        else UI_SetLastPeak(1, -1, -1, 0, 0);
         UI_SetHR(!heartbeat_test_timeout && finger_quality_status == SIGNAL_QUALITY_GOOD
                  ? (int)(finger_bpm + 0.5f) : 0);
         UI_SetPTT(bp_average_ptt_ms > 0.0 ? (int)(bp_average_ptt_ms + 0.5) : 0);
@@ -1089,7 +1108,16 @@ int main(void) {
         UI_SetStatus(device_state == CALIBRATION ? cal_status :
                      bp_result_valid ? "PROCESSING" : heartbeat_test_timeout ? "TIMEOUT" :
                      !signal_quality_both_good ? "POOR SIGNAL" :
-                     BP_CalibrationCount() < BP_CALIBRATION_BATCHES ? "NEED CAL" : "NO ESTIMATE");
+                     BP_CalibrationCount() < BP_CALIBRATION_BATCHES ? "NEED CAL" : "REJECTED");
+        if (heartbeat_test_timeout) {
+            UI_SetRejectReason(finger_ir_count < MAX_PPG_SAMPLES ? "Timeout" : NULL,
+                               wrist_green_count < MAX_PPG_SAMPLES ? "Timeout" : NULL);
+        } else if (!signal_quality_both_good) {
+            UI_SetRejectReason(QualityReason(finger_quality_status),
+                               QualityReason(wrist_quality_status));
+        } else {
+            UI_SetBPReason(bp_reason);
+        }
         heartbeat_test_done = 1;
         printf("BATCH,end,%lu,valid,%u\r\n", (unsigned long)measurement_cycle,
                (unsigned)bp_result_valid);
@@ -2296,6 +2324,7 @@ static void State_Enter(DeviceState next) {
     finger_beat_count = wrist_beat_count = 0;
     finger_bpm = wrist_bpm = 0.0f;
     UI_SetBP(0, 0); UI_SetHR(0); UI_SetPTT(0);
+    UI_ClearDiagnostics();
     UI_SetStatus(next == IDLE ? "IDLE" : next == CALIBRATION ? "CALIBRATION" :
                  BP_CalibrationCount() < BP_CALIBRATION_BATCHES ? "NEED CAL" : "PROCESSING");
     printf("STATE,%s,calibration,%d\r\n", next == IDLE ? "IDLE" :
@@ -2335,63 +2364,23 @@ static HAL_StatusTypeDef Measurement_PrepareSensor(I2C_HandleTypeDef *hi2c) {
     return HAL_OK;
 }
 
-static void Measurement_Start(void)
-{
-    /* Periodically reset and reinitialize both sensors */
-    if ((measurement_cycle - last_resync_cycle)
-            >= SENSOR_RESYNC_INTERVAL)
-    {
-        printf("SENSOR_RESYNC,begin,%lu\r\n",
-               (unsigned long)measurement_cycle);
-
-        /* Keep acquisition interrupts disabled */
-        HAL_NVIC_DisableIRQ(EXTI1_IRQn);
-        HAL_NVIC_DisableIRQ(EXTI9_5_IRQn);
-
-        /* Finger: MAX30102 on I2C2 */
-        if (MAX30102_Init(&hi2c2) != HAL_OK)
-            Error_Handler();
-
-        /* Wrist: MAX30101 on I2C1 */
-        if (MAX30101_InitGreen(&hi2c1) != HAL_OK)
-            Error_Handler();
-
-        /* Return both sensors to shutdown */
-        Measurement_Stop();
-
-        HAL_Delay(20);
-
-        last_resync_cycle = measurement_cycle;
-        sensor_resync_count++;
-
-        printf("SENSOR_RESYNC,complete,%lu\r\n",
-               (unsigned long)sensor_resync_count);
-    }
-
-    /* Existing FIFO and interrupt preparation */
+static void Measurement_Start(void) {
     if (Measurement_PrepareSensor(&hi2c2) != HAL_OK ||
         Measurement_PrepareSensor(&hi2c1) != HAL_OK)
         Error_Handler();
 
-    max30102_data_ready1 = 0;
-    max30102_data_ready2 = 0;
-
+    max30102_data_ready1 = max30102_data_ready2 = 0;
     __HAL_GPIO_EXTI_CLEAR_IT(DRDY_1_Pin);
     __HAL_GPIO_EXTI_CLEAR_IT(DRDY_2_Pin);
-
     HAL_NVIC_ClearPendingIRQ(EXTI1_IRQn);
     HAL_NVIC_ClearPendingIRQ(EXTI9_5_IRQn);
-
     HAL_NVIC_EnableIRQ(EXTI1_IRQn);
     HAL_NVIC_EnableIRQ(EXTI9_5_IRQn);
 
     acquisition_start_ms = HAL_GetTick();
-
-    /* Restart both sensors */
-    if (MAX30102_WriteReg(&hi2c2,
-            MAX30102_REG_MODE_CONFIG, 0x03) != HAL_OK ||
-        MAX30102_WriteReg(&hi2c1,
-            MAX30102_REG_MODE_CONFIG, 0x07) != HAL_OK)
+    /* Restore configured operating modes; clears shutdown bit (bit 7). */
+    if (MAX30102_WriteReg(&hi2c2, MAX30102_REG_MODE_CONFIG, 0x03) != HAL_OK ||
+        MAX30102_WriteReg(&hi2c1, MAX30102_REG_MODE_CONFIG, 0x07) != HAL_OK)
         Error_Handler();
 }
 
@@ -2545,7 +2534,25 @@ static void SignalQuality_RunTest(void) {
 }
 
 /* Experimental HR-dominant hybrid model. Calibration persists across batches. */
-static void BP_RunEndToEndTest(void) {
+static const char *ContactReason(int contact) {
+    return contact == 0 ? "No contact" : contact == 1 ? "Low amplitude" : NULL;
+}
+
+static const char *QualityReason(SignalQualityStatus status) {
+    switch (status) {
+    case SIGNAL_QUALITY_GOOD: return NULL;
+    case SIGNAL_QUALITY_INVALID_INPUT: return "Invalid input";
+    case SIGNAL_QUALITY_TOO_FEW_SAMPLES: return "Too few samples";
+    case SIGNAL_QUALITY_NONFINITE_DATA: return "Nonfinite data";
+    case SIGNAL_QUALITY_FLAT_SIGNAL: return "Flat signal";
+    case SIGNAL_QUALITY_SATURATED: return "Saturated";
+    case SIGNAL_QUALITY_TOO_FEW_BEATS: return "Too few beats";
+    case SIGNAL_QUALITY_INVALID_BEAT_TIMING: return "Invalid beat timing";
+    default: return "Unknown quality error";
+    }
+}
+
+static const char *BP_RunEndToEndTest(void) {
     double ptt_values_ms[HEARTBEAT_MAX_BEATS];
     double average_ptt_ms = -1.0;
     double sbp, dbp;
@@ -2554,7 +2561,7 @@ static void BP_RunEndToEndTest(void) {
     printf("BP_TEST,begin,experimental_hr_dominant\r\n");
     if (hr_diff > 15.0) {
         printf("BP_TEST,skipped,hr_disagreement\r\n");
-        return;
+        return "HR disagreement (>15 bpm)";
     }
     ++ptt_run_count;
     int pairs = CalculatePTTFromBeats(wrist_beat_indices, wrist_beat_count,
@@ -2564,7 +2571,7 @@ static void BP_RunEndToEndTest(void) {
     bp_ptt_pair_count = pairs;
     if (pairs < 5) {
         printf("BP_TEST,skipped,insufficient_ptt_pairs,%d\r\n", pairs);
-        return;
+        return "Too few PTT pairs (<5)";
     }
     bp_average_ptt_ms = average_ptt_ms;
     printf("BP_RESULT,pairs,%d\r\n", pairs);
@@ -2572,12 +2579,12 @@ static void BP_RunEndToEndTest(void) {
     printf("BP_RESULT,average_ptt_ms_x10,%ld\r\n", (long)(average_ptt_ms * 10.0 + 0.5));
     if (device_state == PROCESSING && BP_CalibrationCount() < BP_CALIBRATION_BATCHES) {
         printf("BP_TEST,skipped,calibration_required\r\n");
-        return;
+        return "Calibration required";
     }
     int result = BP_Update(finger_bpm, average_ptt_ms, &sbp, &dbp);
     if (result < 0) {
         printf("BP_TEST,skipped,invalid_model_input\r\n");
-        return;
+        return "Invalid BP model input";
     }
     if (result == 0) {
         printf("BP_CAL,accepted,%d,%d,assumed_120_80\r\n", BP_CalibrationCount(), BP_CALIBRATION_BATCHES);
@@ -2586,7 +2593,7 @@ static void BP_RunEndToEndTest(void) {
                    (long)(BP_ReferenceHR() * 10.0 + 0.5),
                    (long)(BP_ReferencePTT() * 10.0 + 0.5));
         }
-        return;
+        return "Calibration sample accepted";
     }
     bp_estimated_sbp_mmhg = sbp;
     bp_estimated_dbp_mmhg = dbp;
@@ -2594,6 +2601,7 @@ static void BP_RunEndToEndTest(void) {
     printf("BP_RESULT,estimated_dbp_mmhg_x10,%ld\r\n", (long)(dbp * 10.0 + 0.5));
     bp_result_valid = 1; /* Model computed, not clinical validity. */
     printf("BP_TEST,end,assumed_calibration_not_medically_validated\r\n");
+    return NULL;
 }
 
 /* Interrupt Function */

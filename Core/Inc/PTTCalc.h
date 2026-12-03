@@ -1,9 +1,6 @@
 #ifndef PTT_CALC_H
 #define PTT_CALC_H
 
-/* Temporary, index-based PTT estimation at the configured nominal sample rate.
- * This does not use HAL timestamps while timestamp capture is being repaired.
- */
 #define PTT_SAMPLE_RATE_HZ 100.0
 
 /* Match nearest available finger peak in either direction, without reuse.
