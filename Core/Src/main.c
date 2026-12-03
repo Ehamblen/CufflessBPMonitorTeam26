@@ -399,6 +399,10 @@ volatile double bp_average_ptt_ms = -1.0;
 volatile double bp_estimated_sbp_mmhg = 0.0;
 volatile double bp_estimated_dbp_mmhg = 0.0;
 volatile int bp_ptt_pair_count = 0;
+volatile uint32_t pcb_red_raw = 0;
+volatile uint32_t pcb_ir_raw = 0;
+volatile uint32_t pcb_finger_samples = 0;
+volatile uint32_t pcb_i2c_error = 0;
 
 /* USER CODE END PV */
 
@@ -619,34 +623,101 @@ static void PCBFail(uint8_t stage, uint16_t pin) {
     pcb_test_stage=stage;
     while(1) { HAL_GPIO_TogglePin(GPIOA,pin); HAL_Delay(200); }
 }
-static void PCBTest(void) {
-    uint8_t id=0; uint32_t raw;
-    __HAL_RCC_GPIOA_CLK_ENABLE(); __HAL_RCC_GPIOE_CLK_ENABLE();
-    GPIO_InitTypeDef g={0};
-    g.Pin=GPIO_PIN_1|GPIO_PIN_2|GPIO_PIN_3; g.Mode=GPIO_MODE_OUTPUT_PP;
-    HAL_GPIO_Init(GPIOA,&g); HAL_GPIO_WritePin(GPIOA,g.Pin,GPIO_PIN_RESET);
-    g.Pin=DRDY_1_Pin; g.Mode=GPIO_MODE_INPUT; g.Pull=GPIO_PULLUP;
-    HAL_GPIO_Init(DRDY_1_GPIO_Port,&g);
-    if (PCB_WRIST_SOFT_I2C) SoftInit(); else MX_I2C1_Init();
+
+static void PCBTest(void)
+{
+    uint8_t id = 0;
+    uint32_t red = 0;
+    uint32_t ir = 0;
+
+    /* Initialize diagnostic LEDs */
+    __HAL_RCC_GPIOA_CLK_ENABLE();
+    __HAL_RCC_GPIOF_CLK_ENABLE();
+
+    GPIO_InitTypeDef g = {0};
+
+    g.Pin = GPIO_PIN_1 | GPIO_PIN_2 | GPIO_PIN_3;
+    g.Mode = GPIO_MODE_OUTPUT_PP;
+    g.Pull = GPIO_NOPULL;
+    g.Speed = GPIO_SPEED_FREQ_LOW;
+
+    HAL_GPIO_Init(GPIOA, &g);
+    HAL_GPIO_WritePin(GPIOA, g.Pin, GPIO_PIN_RESET);
+
+    /* Finger sensor interrupt pin - polling only */
+    g.Pin = DRDY_2_Pin;
+    g.Mode = GPIO_MODE_INPUT;
+    g.Pull = GPIO_PULLUP;
+
+    HAL_GPIO_Init(DRDY_2_GPIO_Port, &g);
+
+    /* Initialize finger sensor bus */
+    MX_I2C2_Init();
+
     HAL_Delay(200);
-    if (MAX30102_ReadReg(&hi2c1,0xFF,&id)!=HAL_OK) PCBFail(1,GPIO_PIN_1);
-    pcb_part_id=id; HAL_GPIO_WritePin(GPIOA,GPIO_PIN_1,GPIO_PIN_SET);
-    if(id!=0x15) PCBFail(2,GPIO_PIN_2);
-    HAL_GPIO_WritePin(GPIOA,GPIO_PIN_2,GPIO_PIN_SET);
-    if(MAX30101_InitGreen(&hi2c1)!=HAL_OK) PCBFail(3,GPIO_PIN_3);
-    HAL_GPIO_WritePin(GPIOA,GPIO_PIN_3,GPIO_PIN_SET); pcb_test_stage=4;
-    while(1) {
-        uint8_t status, wr, rd;
-        if(MAX30102_ReadReg(&hi2c1,0x00,&status)!=HAL_OK ||
-           MAX30102_ReadReg(&hi2c1,0x04,&wr)!=HAL_OK ||
-           MAX30102_ReadReg(&hi2c1,0x06,&rd)!=HAL_OK) PCBFail(5,GPIO_PIN_3);
-        if((wr-rd)&0x1F) {
-            if(MAX30101_ReadGreen(&hi2c1,&raw)!=HAL_OK) PCBFail(5,GPIO_PIN_3);
-            pcb_green_raw=raw; pcb_green_samples++;
+
+    /* Stage 1: Check I2C communication */
+    if (MAX30102_ReadReg(&hi2c2, 0xFF, &id) != HAL_OK)
+    {
+        pcb_i2c_error = HAL_I2C_GetError(&hi2c2);
+        PCBFail(1, GPIO_PIN_1);
+    }
+
+    pcb_part_id = id;
+
+    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, GPIO_PIN_SET);
+
+    /* Stage 2: Verify PART_ID */
+    if (id != 0x15)
+    {
+        PCBFail(2, GPIO_PIN_2);
+    }
+
+    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_2, GPIO_PIN_SET);
+
+    /* Stage 3: Initialize MAX30102 Red + IR */
+    if (MAX30102_Init(&hi2c2) != HAL_OK)
+    {
+        pcb_i2c_error = HAL_I2C_GetError(&hi2c2);
+        PCBFail(3, GPIO_PIN_3);
+    }
+
+    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_3, GPIO_PIN_SET);
+
+    pcb_test_stage = 4;
+
+    /* Stage 4: Continuously acquire PPG samples */
+    while (1)
+    {
+        uint8_t status;
+        uint8_t wr;
+        uint8_t rd;
+
+        if (MAX30102_ReadReg(&hi2c2, 0x00, &status) != HAL_OK ||
+            MAX30102_ReadReg(&hi2c2, 0x04, &wr) != HAL_OK ||
+            MAX30102_ReadReg(&hi2c2, 0x06, &rd) != HAL_OK)
+        {
+            pcb_i2c_error = HAL_I2C_GetError(&hi2c2);
+            PCBFail(5, GPIO_PIN_3);
         }
+
+        if ((wr - rd) & 0x1F)
+        {
+            if (MAX30102_ReadSample(&hi2c2, &red, &ir) != HAL_OK)
+            {
+                pcb_i2c_error = HAL_I2C_GetError(&hi2c2);
+                PCBFail(5, GPIO_PIN_3);
+            }
+
+            pcb_red_raw = red;
+            pcb_ir_raw = ir;
+            pcb_finger_samples++;
+        }
+
         HAL_Delay(2);
     }
 }
+
 
 /*
 
@@ -743,15 +814,15 @@ int main(void) {
 	ILI9341_Unselect();
 	ILI9341_Init();
 	UI_Init();
-	UI_SetHR(75);
-	UI_SetPTT(120);
-	UI_SetBP(120, 80);
-	UI_SetStatus("LCD TEST");
+//	UI_SetHR(75);
+//	UI_SetPTT(120);
+//	UI_SetBP(120, 80);
+//	UI_SetStatus("LCD TEST");
 
-	while (1)
-	{
-	    HAL_Delay(1000);
-	}
+//	while (1)
+//	{
+//	    HAL_Delay(1000);
+//	}
 
 	/* REAL Communication with MAX30102 */
 
