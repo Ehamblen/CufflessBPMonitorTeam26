@@ -16,13 +16,11 @@
 #define ILI9341_MADCTL_MH  0x04
 
 /*** Redefine if necessary ***/
-#define ILI9341_SPI_PORT hspi2
+#define ILI9341_SPI_PORT hspi1
 extern SPI_HandleTypeDef ILI9341_SPI_PORT;
 
 #define ILI9341_RES_Pin       LCD_RST_Pin
 #define ILI9341_RES_GPIO_Port LCD_RST_GPIO_Port
-#define ILI9341_CS_Pin        LCD_CS_Pin
-#define ILI9341_CS_GPIO_Port  LCD_CS_GPIO_Port
 #define ILI9341_DC_Pin        LCD_DC_Pin
 #define ILI9341_DC_GPIO_Port  LCD_DC_GPIO_Port
 

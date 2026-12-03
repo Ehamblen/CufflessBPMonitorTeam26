@@ -6,12 +6,12 @@ static bool lcd_failed = false;
 
 //CS pin selected
 static void ILI9341_Select() {
-    HAL_GPIO_WritePin(ILI9341_CS_GPIO_Port, ILI9341_CS_Pin, GPIO_PIN_RESET);
+    /* R4: LCD CS must be held low externally; no MCU CS net. */
 }
 
 //CS pin deselected
 void ILI9341_Unselect() {
-    HAL_GPIO_WritePin(ILI9341_CS_GPIO_Port, ILI9341_CS_Pin, GPIO_PIN_SET);
+    /* R4: LCD CS must be held low externally; no MCU CS net. */
 }
 
 //hardware reset of display

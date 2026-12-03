@@ -537,8 +537,116 @@ static void State_Enter(DeviceState next);
 /* Private user code ---------------------------------------------------------*/
 
 /* USER CODE BEGIN 0 */
-
-
+/* R4: schematic net names are reversed at U4 pads 2/3. */
+#define PCB_SENSOR_TEST 0
+#define PCB_WRIST_SOFT_I2C 0
+#define WRIST_SCL GPIO_PIN_7
+#define WRIST_SDA GPIO_PIN_6
+static volatile uint8_t pcb_test_stage, pcb_part_id;
+static volatile uint32_t pcb_green_raw, pcb_green_samples;
+static void SoftDelay(void) {
+    /* DWT cycle delay, 5 us at either HSI or PLL clock. */
+    uint32_t start = DWT->CYCCNT;
+    uint32_t cycles = SystemCoreClock / 200000U;
+    while ((uint32_t)(DWT->CYCCNT - start) < cycles) {}
+}
+static void SoftInit(void) {
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+    GPIO_InitTypeDef g = {0};
+    HAL_GPIO_WritePin(GPIOB, WRIST_SCL | WRIST_SDA, GPIO_PIN_SET);
+    g.Pin = WRIST_SCL | WRIST_SDA; g.Mode = GPIO_MODE_OUTPUT_OD;
+    g.Pull = GPIO_NOPULL; g.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(GPIOB, &g);
+}
+static void SoftSDA(int high) {
+    HAL_GPIO_WritePin(GPIOB, WRIST_SDA, high ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    SoftDelay();
+}
+static int SoftSCL(int high) {
+    HAL_GPIO_WritePin(GPIOB, WRIST_SCL, high ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    if (high) {
+        uint32_t t = HAL_GetTick();
+        while (HAL_GPIO_ReadPin(GPIOB, WRIST_SCL) == GPIO_PIN_RESET)
+            if (HAL_GetTick() - t >= 2U) return 0;
+    }
+    SoftDelay(); return 1;
+}
+static int SoftStart(void) {
+    SoftSDA(1); if (!SoftSCL(1)) return 0;
+    if (HAL_GPIO_ReadPin(GPIOB, WRIST_SDA) == GPIO_PIN_RESET) return 0;
+    SoftSDA(0); SoftSCL(0); return 1;
+}
+static void SoftStop(void) { SoftSCL(0); SoftSDA(0); SoftSCL(1); SoftSDA(1); }
+static int SoftWrite(uint8_t v) {
+    for (int i=0;i<8;i++) {
+        SoftSDA(v & 0x80); if (!SoftSCL(1)) return 0;
+        SoftSCL(0); v <<= 1;
+    }
+    SoftSDA(1); if (!SoftSCL(1)) return 0;
+    int ack = HAL_GPIO_ReadPin(GPIOB, WRIST_SDA) == GPIO_PIN_RESET;
+    SoftSCL(0); return ack;
+}
+static int SoftRead(uint8_t *v, int ack) {
+    *v=0; SoftSDA(1);
+    for (int i=0;i<8;i++) {
+        if (!SoftSCL(1)) return 0;
+        *v = (*v << 1) | (HAL_GPIO_ReadPin(GPIOB, WRIST_SDA) == GPIO_PIN_SET);
+        SoftSCL(0);
+    }
+    SoftSDA(!ack); if (!SoftSCL(1)) return 0;
+    SoftSCL(0); SoftSDA(1); return 1;
+}
+static HAL_StatusTypeDef SensorReady(I2C_HandleTypeDef *bus, uint16_t addr, uint32_t trials, uint32_t timeout) {
+    if (!PCB_WRIST_SOFT_I2C || bus != &hi2c1) return HAL_I2C_IsDeviceReady(bus,addr,trials,timeout);
+    while (trials--) { int ok=SoftStart() && SoftWrite((uint8_t)addr); SoftStop(); if(ok) return HAL_OK; }
+    bus->ErrorCode=HAL_I2C_ERROR_AF; return HAL_ERROR;
+}
+static HAL_StatusTypeDef SensorRead(I2C_HandleTypeDef *bus, uint16_t addr, uint16_t reg, uint16_t asize, uint8_t *data, uint16_t size, uint32_t timeout) {
+    if (!PCB_WRIST_SOFT_I2C || bus != &hi2c1) return HAL_I2C_Mem_Read(bus,addr,reg,asize,data,size,timeout);
+    int ok=SoftStart() && SoftWrite((uint8_t)addr) && SoftWrite((uint8_t)reg) && SoftStart() && SoftWrite((uint8_t)(addr|1U));
+    for (uint16_t i=0;ok && i<size;i++) ok=SoftRead(&data[i],i+1U<size);
+    SoftStop(); bus->ErrorCode=ok?HAL_I2C_ERROR_NONE:HAL_I2C_ERROR_AF; return ok?HAL_OK:HAL_ERROR;
+}
+static HAL_StatusTypeDef SensorWrite(I2C_HandleTypeDef *bus, uint16_t addr, uint16_t reg, uint16_t asize, uint8_t *data, uint16_t size, uint32_t timeout) {
+    if (!PCB_WRIST_SOFT_I2C || bus != &hi2c1) return HAL_I2C_Mem_Write(bus,addr,reg,asize,data,size,timeout);
+    int ok=SoftStart() && SoftWrite((uint8_t)addr) && SoftWrite((uint8_t)reg);
+    for (uint16_t i=0;ok && i<size;i++) ok=SoftWrite(data[i]);
+    SoftStop(); bus->ErrorCode=ok?HAL_I2C_ERROR_NONE:HAL_I2C_ERROR_AF; return ok?HAL_OK:HAL_ERROR;
+}
+static void PCBFail(uint8_t stage, uint16_t pin) {
+    pcb_test_stage=stage;
+    while(1) { HAL_GPIO_TogglePin(GPIOA,pin); HAL_Delay(200); }
+}
+static void PCBTest(void) {
+    uint8_t id=0; uint32_t raw;
+    __HAL_RCC_GPIOA_CLK_ENABLE(); __HAL_RCC_GPIOE_CLK_ENABLE();
+    GPIO_InitTypeDef g={0};
+    g.Pin=GPIO_PIN_1|GPIO_PIN_2|GPIO_PIN_3; g.Mode=GPIO_MODE_OUTPUT_PP;
+    HAL_GPIO_Init(GPIOA,&g); HAL_GPIO_WritePin(GPIOA,g.Pin,GPIO_PIN_RESET);
+    g.Pin=DRDY_1_Pin; g.Mode=GPIO_MODE_INPUT; g.Pull=GPIO_PULLUP;
+    HAL_GPIO_Init(DRDY_1_GPIO_Port,&g);
+    if (PCB_WRIST_SOFT_I2C) SoftInit(); else MX_I2C1_Init();
+    HAL_Delay(200);
+    if (MAX30102_ReadReg(&hi2c1,0xFF,&id)!=HAL_OK) PCBFail(1,GPIO_PIN_1);
+    pcb_part_id=id; HAL_GPIO_WritePin(GPIOA,GPIO_PIN_1,GPIO_PIN_SET);
+    if(id!=0x15) PCBFail(2,GPIO_PIN_2);
+    HAL_GPIO_WritePin(GPIOA,GPIO_PIN_2,GPIO_PIN_SET);
+    if(MAX30101_InitGreen(&hi2c1)!=HAL_OK) PCBFail(3,GPIO_PIN_3);
+    HAL_GPIO_WritePin(GPIOA,GPIO_PIN_3,GPIO_PIN_SET); pcb_test_stage=4;
+    while(1) {
+        uint8_t status, wr, rd;
+        if(MAX30102_ReadReg(&hi2c1,0x00,&status)!=HAL_OK ||
+           MAX30102_ReadReg(&hi2c1,0x04,&wr)!=HAL_OK ||
+           MAX30102_ReadReg(&hi2c1,0x06,&rd)!=HAL_OK) PCBFail(5,GPIO_PIN_3);
+        if((wr-rd)&0x1F) {
+            if(MAX30101_ReadGreen(&hi2c1,&raw)!=HAL_OK) PCBFail(5,GPIO_PIN_3);
+            pcb_green_raw=raw; pcb_green_samples++;
+        }
+        HAL_Delay(2);
+    }
+}
 
 /*
 
@@ -596,15 +704,11 @@ int main(void) {
 
 
 
-	/* USER CODE BEGIN Init */
+/* USER CODE BEGIN Init */
+    if (PCB_SENSOR_TEST) PCBTest();
+    /* USER CODE END Init */
 
-
-
-	/* USER CODE END Init */
-
-
-
-	/* Configure the system clock */
+    /* Configure the system clock */
 
 	SystemClock_Config();
 
@@ -621,16 +725,16 @@ int main(void) {
 	/* Initialize all configured peripherals */
 
 	MX_GPIO_Init();
-	MX_DMA_Init();
+	/* SPI1 LCD uses blocking transfers; legacy SPI2 DMA not initialized. */
 
-	MX_I2C1_Init();
+	if (PCB_WRIST_SOFT_I2C) SoftInit(); else MX_I2C1_Init();
 
 	MX_SPI1_Init();
 
 	MX_USB_PCD_Init();
 
 	MX_I2C2_Init();
-	MX_SPI2_Init();
+	/* SPI2 is not wired to the R4 LCD. */
 
 	/* USER CODE BEGIN 2 */
 
@@ -639,6 +743,15 @@ int main(void) {
 	ILI9341_Unselect();
 	ILI9341_Init();
 	UI_Init();
+	UI_SetHR(75);
+	UI_SetPTT(120);
+	UI_SetBP(120, 80);
+	UI_SetStatus("LCD TEST");
+
+	while (1)
+	{
+	    HAL_Delay(1000);
+	}
 
 	/* REAL Communication with MAX30102 */
 
@@ -656,7 +769,7 @@ int main(void) {
 
 
 
-	max30102_status1 = HAL_I2C_IsDeviceReady(&hi2c1,
+	max30102_status1 = SensorReady(&hi2c2,
 
 	MAX30102_ADDR, 3, 100);
 
@@ -672,7 +785,7 @@ int main(void) {
 
 
 
-	if (MAX30102_ReadReg(&hi2c1, MAX30102_REG_PART_ID, &id1) != HAL_OK) {
+	if (MAX30102_ReadReg(&hi2c2, MAX30102_REG_PART_ID, &id1) != HAL_OK) {
 
 		sensor_status1 = MAX30102_ERROR_I2C;
 
@@ -692,7 +805,7 @@ int main(void) {
 
 
 
-	if (MAX30102_Init(&hi2c1) != HAL_OK) {
+	if (MAX30102_Init(&hi2c2) != HAL_OK) {
 
 		sensor_status1 = MAX30102_ERROR_CONFIG;
 
@@ -706,7 +819,7 @@ int main(void) {
 
 
 
-	max30102_status2 = HAL_I2C_IsDeviceReady(&hi2c2,
+	max30102_status2 = SensorReady(&hi2c1,
 
 	MAX30102_ADDR, 3, 100);
 
@@ -722,7 +835,7 @@ int main(void) {
 
 
 
-	if (MAX30102_ReadReg(&hi2c2, MAX30102_REG_PART_ID, &id2) != HAL_OK) {
+	if (MAX30102_ReadReg(&hi2c1, MAX30102_REG_PART_ID, &id2) != HAL_OK) {
 
 		sensor_status2 = MAX30102_ERROR_I2C;
 
@@ -742,7 +855,7 @@ int main(void) {
 
 
 
-	if (MAX30101_InitGreen(&hi2c2) != HAL_OK) {
+	if (MAX30101_InitGreen(&hi2c1) != HAL_OK) {
 
 		sensor_status2 = MAX30102_ERROR_CONFIG;
 
@@ -760,21 +873,21 @@ int main(void) {
 
 	/* Clear Sensor 1 */
 
-	MAX30102_ReadReg(&hi2c1, MAX30102_REG_INT_STATUS1, &dummy_status);
-
-
-
-	MAX30102_ReadReg(&hi2c1, MAX30102_REG_INT_STATUS2, &dummy_status);
-
-
-
-	/* Clear Sensor 2 */
-
 	MAX30102_ReadReg(&hi2c2, MAX30102_REG_INT_STATUS1, &dummy_status);
 
 
 
 	MAX30102_ReadReg(&hi2c2, MAX30102_REG_INT_STATUS2, &dummy_status);
+
+
+
+	/* Clear Sensor 2 */
+
+	MAX30102_ReadReg(&hi2c1, MAX30102_REG_INT_STATUS1, &dummy_status);
+
+
+
+	MAX30102_ReadReg(&hi2c1, MAX30102_REG_INT_STATUS2, &dummy_status);
 
 
 
@@ -836,14 +949,14 @@ int main(void) {
                (HAL_GetTick() - acquisition_start_ms < ACQUISITION_TIMEOUT_MS)) {
             if (State_Poll()) { cancelled = 1; break; }
             if (finger_ir_count < MAX_PPG_SAMPLES &&
-                (max30102_data_ready1 || HAL_GPIO_ReadPin(DRDY_1_GPIO_Port, DRDY_1_Pin) == GPIO_PIN_RESET)) {
+                (max30102_data_ready1 || HAL_GPIO_ReadPin(DRDY_2_GPIO_Port, DRDY_2_Pin) == GPIO_PIN_RESET)) {
                 max30102_data_ready1 = 0;
-                PPG_HandleInterrupt(&hi2c1, 1);
+                PPG_HandleInterrupt(&hi2c2, 1);
             }
             if (wrist_green_count < MAX_PPG_SAMPLES &&
-                (max30102_data_ready2 || HAL_GPIO_ReadPin(DRDY_2_GPIO_Port, DRDY_2_Pin) == GPIO_PIN_RESET)) {
+                (max30102_data_ready2 || HAL_GPIO_ReadPin(DRDY_1_GPIO_Port, DRDY_1_Pin) == GPIO_PIN_RESET)) {
                 max30102_data_ready2 = 0;
-                PPG_HandleInterrupt(&hi2c2, 2);
+                PPG_HandleInterrupt(&hi2c1, 2);
             }
         }
         heartbeat_test_timeout = (finger_ir_count < MAX_PPG_SAMPLES ||
@@ -945,7 +1058,7 @@ void SystemClock_Config(void) {
 
 			| RCC_OSCILLATORTYPE_HSE;
 
-	RCC_OscInitStruct.HSEState = RCC_HSE_BYPASS;
+	RCC_OscInitStruct.HSEState = RCC_HSE_ON;
 
 	RCC_OscInitStruct.HSEPredivValue = RCC_HSE_PREDIV_DIV1;
 
@@ -1227,7 +1340,7 @@ static void MX_SPI1_Init(void) {
 
 	hspi1.Init.Direction = SPI_DIRECTION_2LINES;
 
-	hspi1.Init.DataSize = SPI_DATASIZE_4BIT;
+	hspi1.Init.DataSize = SPI_DATASIZE_8BIT;
 
 	hspi1.Init.CLKPolarity = SPI_POLARITY_LOW;
 
@@ -1235,7 +1348,7 @@ static void MX_SPI1_Init(void) {
 
 	hspi1.Init.NSS = SPI_NSS_SOFT;
 
-	hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_4;
+	hspi1.Init.BaudRatePrescaler = SPI_BAUDRATEPRESCALER_8;
 
 	hspi1.Init.FirstBit = SPI_FIRSTBIT_MSB;
 
@@ -1247,7 +1360,7 @@ static void MX_SPI1_Init(void) {
 
 	hspi1.Init.CRCLength = SPI_CRC_LENGTH_DATASIZE;
 
-	hspi1.Init.NSSPMode = SPI_NSS_PULSE_ENABLE;
+	hspi1.Init.NSSPMode = SPI_NSS_PULSE_DISABLE;
 
 	if (HAL_SPI_Init(&hspi1) != HAL_OK) {
 
@@ -1410,90 +1523,34 @@ static void MX_GPIO_Init(void) {
 
 
 
-	/*Configure GPIO pin Output Level */
+	/* PCB LEDs: LD4 PF4, LD5 PA3, LD6 PA2, LD7 PA1. */
+    GPIO_InitStruct.Mode=GPIO_MODE_OUTPUT_PP;
+    GPIO_InitStruct.Pull=GPIO_NOPULL;
+    GPIO_InitStruct.Speed=GPIO_SPEED_FREQ_LOW;
+    GPIO_InitStruct.Pin=LD5_Pin|LD6_Pin|LD7_Pin;
+    HAL_GPIO_WritePin(GPIOA,GPIO_InitStruct.Pin,GPIO_PIN_RESET);
+    HAL_GPIO_Init(GPIOA,&GPIO_InitStruct);
+    GPIO_InitStruct.Pin=LD4_Pin;
+    HAL_GPIO_WritePin(GPIOF,LD4_Pin,GPIO_PIN_RESET);
+    HAL_GPIO_Init(GPIOF,&GPIO_InitStruct);
+    GPIO_InitStruct.Pin=B1_Pin;
+    GPIO_InitStruct.Mode=GPIO_MODE_INPUT;
+    HAL_GPIO_Init(B1_GPIO_Port,&GPIO_InitStruct);
+    GPIO_InitStruct.Mode=GPIO_MODE_IT_FALLING;
+    GPIO_InitStruct.Pull=GPIO_PULLUP;
+    GPIO_InitStruct.Pin=DRDY_1_Pin;
+    HAL_GPIO_Init(DRDY_1_GPIO_Port,&GPIO_InitStruct);
+    GPIO_InitStruct.Pin=DRDY_2_Pin;
+    HAL_GPIO_Init(DRDY_2_GPIO_Port,&GPIO_InitStruct);
+    HAL_GPIO_WritePin(LCD_RST_GPIO_Port, LCD_RST_Pin, GPIO_PIN_SET);
+    HAL_GPIO_WritePin(LCD_DC_GPIO_Port, LCD_DC_Pin, GPIO_PIN_RESET);
+    GPIO_InitStruct.Pin = LCD_RST_Pin | LCD_DC_Pin;
+    GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+    GPIO_InitStruct.Pull = GPIO_NOPULL;
+    GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
-	HAL_GPIO_WritePin(GPIOE,
-
-			CS_I2C_SPI_Pin | LD4_Pin | LD3_Pin | LD5_Pin | LD7_Pin | LD9_Pin
-
-					| LD10_Pin | LD8_Pin | LD6_Pin, GPIO_PIN_RESET);
-
-
-
-	/*Configure GPIO pins : CS_I2C_SPI_Pin LD4_Pin LD3_Pin LD5_Pin
-
-	 LD7_Pin LD9_Pin LD10_Pin LD8_Pin
-
-	 LD6_Pin */
-
-	GPIO_InitStruct.Pin = CS_I2C_SPI_Pin | LD4_Pin | LD3_Pin | LD5_Pin | LD7_Pin
-
-			| LD9_Pin | LD10_Pin | LD8_Pin | LD6_Pin;
-
-	GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-
-	GPIO_InitStruct.Pull = GPIO_NOPULL;
-
-	GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-
-	HAL_GPIO_Init(GPIOE, &GPIO_InitStruct);
-
-
-
-	/*Configure GPIO pins : MEMS_INT3_Pin MEMS_INT4_Pin MEMS_INT1_Pin */
-
-	GPIO_InitStruct.Pin = MEMS_INT3_Pin | MEMS_INT4_Pin | MEMS_INT1_Pin;
-
-	GPIO_InitStruct.Mode = GPIO_MODE_EVT_RISING;
-
-	GPIO_InitStruct.Pull = GPIO_NOPULL;
-
-	HAL_GPIO_Init(GPIOE, &GPIO_InitStruct);
-
-
-
-	/*Configure GPIO pin : B1_Pin */
-
-	GPIO_InitStruct.Pin = B1_Pin;
-
-	GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
-
-	GPIO_InitStruct.Pull = GPIO_NOPULL;
-
-	HAL_GPIO_Init(B1_GPIO_Port, &GPIO_InitStruct);
-
-
-
-	/*Configure GPIO pins : DRDY_1_Pin DRDY_2_Pin */
-
-	GPIO_InitStruct.Pin = DRDY_1_Pin | DRDY_2_Pin;
-
-	GPIO_InitStruct.Mode = GPIO_MODE_IT_FALLING;
-
-	GPIO_InitStruct.Pull = GPIO_PULLUP;
-
-	HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
-
-
-
-	HAL_GPIO_WritePin(GPIOD, LCD_CS_Pin|LCD_RST_Pin, GPIO_PIN_SET);
-	HAL_GPIO_WritePin(GPIOD, LCD_DC_Pin, GPIO_PIN_RESET);
-  /*Configure GPIO pins : LCD_CS_Pin LCD_DC_Pin */
-  GPIO_InitStruct.Pin = LCD_CS_Pin|LCD_DC_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
-  HAL_GPIO_Init(GPIOD, &GPIO_InitStruct);
-
-  /*Configure GPIO pin : LCD_RST_Pin */
-  GPIO_InitStruct.Pin = LCD_RST_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  HAL_GPIO_Init(LCD_RST_GPIO_Port, &GPIO_InitStruct);
-
-
-	/* EXTI interrupt init*/
+    /* EXTI interrupt init*/
 
 	HAL_NVIC_SetPriority(EXTI1_IRQn, 0, 0);
 
@@ -1501,9 +1558,9 @@ static void MX_GPIO_Init(void) {
 
 
 
-	HAL_NVIC_SetPriority(EXTI2_TSC_IRQn, 0, 0);
+	HAL_NVIC_SetPriority(EXTI9_5_IRQn, 0, 0);
 
-	HAL_NVIC_EnableIRQ(EXTI2_TSC_IRQn);
+	HAL_NVIC_EnableIRQ(EXTI9_5_IRQn);
 
 
 
@@ -1535,7 +1592,7 @@ HAL_StatusTypeDef MAX30102_WriteReg(I2C_HandleTypeDef *hi2c, uint8_t reg,
 
 		uint8_t value) {
 
-	return HAL_I2C_Mem_Write(hi2c,
+	return SensorWrite(hi2c,
 
 	MAX30102_ADDR, reg,
 
@@ -1549,7 +1606,7 @@ HAL_StatusTypeDef MAX30102_ReadReg(I2C_HandleTypeDef *hi2c, uint8_t reg,
 
 		uint8_t *value) {
 
-	return HAL_I2C_Mem_Read(hi2c,
+	return SensorRead(hi2c,
 
 	MAX30102_ADDR, reg,
 
@@ -1953,7 +2010,7 @@ HAL_StatusTypeDef MAX30101_ReadGreen(I2C_HandleTypeDef *hi2c, uint32_t *green) {
 
 	/* Read one Green FIFO sample */
 
-	status = HAL_I2C_Mem_Read(hi2c,
+	status = SensorRead(hi2c,
 
 	MAX30102_ADDR,
 
@@ -2031,7 +2088,7 @@ HAL_StatusTypeDef MAX30102_ReadSample(I2C_HandleTypeDef *hi2c, uint32_t *red,
 
 
 
-	status = HAL_I2C_Mem_Read(hi2c,
+	status = SensorRead(hi2c,
 
 	MAX30102_ADDR,
 
@@ -2204,30 +2261,30 @@ static HAL_StatusTypeDef Measurement_PrepareSensor(I2C_HandleTypeDef *hi2c) {
 }
 
 static void Measurement_Start(void) {
-    if (Measurement_PrepareSensor(&hi2c1) != HAL_OK ||
-        Measurement_PrepareSensor(&hi2c2) != HAL_OK)
+    if (Measurement_PrepareSensor(&hi2c2) != HAL_OK ||
+        Measurement_PrepareSensor(&hi2c1) != HAL_OK)
         Error_Handler();
 
     max30102_data_ready1 = max30102_data_ready2 = 0;
     __HAL_GPIO_EXTI_CLEAR_IT(DRDY_1_Pin);
     __HAL_GPIO_EXTI_CLEAR_IT(DRDY_2_Pin);
     HAL_NVIC_ClearPendingIRQ(EXTI1_IRQn);
-    HAL_NVIC_ClearPendingIRQ(EXTI2_TSC_IRQn);
+    HAL_NVIC_ClearPendingIRQ(EXTI9_5_IRQn);
     HAL_NVIC_EnableIRQ(EXTI1_IRQn);
-    HAL_NVIC_EnableIRQ(EXTI2_TSC_IRQn);
+    HAL_NVIC_EnableIRQ(EXTI9_5_IRQn);
 
     acquisition_start_ms = HAL_GetTick();
     /* Restore configured operating modes; clears shutdown bit (bit 7). */
-    if (MAX30102_WriteReg(&hi2c1, MAX30102_REG_MODE_CONFIG, 0x03) != HAL_OK ||
-        MAX30102_WriteReg(&hi2c2, MAX30102_REG_MODE_CONFIG, 0x07) != HAL_OK)
+    if (MAX30102_WriteReg(&hi2c2, MAX30102_REG_MODE_CONFIG, 0x03) != HAL_OK ||
+        MAX30102_WriteReg(&hi2c1, MAX30102_REG_MODE_CONFIG, 0x07) != HAL_OK)
         Error_Handler();
 }
 
 static void Measurement_Stop(void) {
     HAL_NVIC_DisableIRQ(EXTI1_IRQn);
-    HAL_NVIC_DisableIRQ(EXTI2_TSC_IRQn);
-    HAL_StatusTypeDef stop1 = MAX3010x_Shutdown(&hi2c1);
-    HAL_StatusTypeDef stop2 = MAX3010x_Shutdown(&hi2c2);
+    HAL_NVIC_DisableIRQ(EXTI9_5_IRQn);
+    HAL_StatusTypeDef stop1 = MAX3010x_Shutdown(&hi2c2);
+    HAL_StatusTypeDef stop2 = MAX3010x_Shutdown(&hi2c1);
     if (stop1 != HAL_OK || stop2 != HAL_OK)
         Error_Handler();
 }
@@ -2430,7 +2487,7 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
 
 	// Sensor 1
 
-	if (GPIO_Pin == DRDY_1_Pin) {
+	if (GPIO_Pin == DRDY_2_Pin) {
 
 		interrupt_count1++;
 
@@ -2442,13 +2499,13 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
 
 		if ((interrupt_count1 % 50) == 0) {
 
-			HAL_GPIO_TogglePin(LD3_GPIO_Port, LD3_Pin);
+			HAL_GPIO_TogglePin(LD5_GPIO_Port, LD5_Pin);
 
 		}
 
 
 
-	} else if (GPIO_Pin == DRDY_2_Pin) {
+	} else if (GPIO_Pin == DRDY_1_Pin) {
 
 		interrupt_count2++;
 
@@ -2456,7 +2513,7 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
 
 		if ((interrupt_count2 % 50) == 0) {
 
-			HAL_GPIO_TogglePin(LD10_GPIO_Port, LD10_Pin);
+			HAL_GPIO_TogglePin(LD6_GPIO_Port, LD6_Pin);
 
 		}
 

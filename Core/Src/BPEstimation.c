@@ -6,7 +6,7 @@
 #define DBP_HR_GAIN 0.20
 #define SBP_PTT_GAIN (-0.05)
 #define DBP_PTT_GAIN (-0.02)
-#define MAX_PTT_DEVIATION_MS 30.0
+#define MAX_PTT_DEVIATION_MS 100
 static int count;
 static double reference_hr, reference_ptt;
 void BP_ResetCalibration(void) { count = 0; reference_hr = reference_ptt = 0.0; }
